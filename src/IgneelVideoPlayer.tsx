@@ -70,6 +70,7 @@ interface IgneelVideoPlayerProps {
   onSelectSubtitle: (sub: SubtitleTrack | null) => void;
   onLoadExternalSubtitle: () => void;
   autoPlayNext: boolean;
+  onToggleAutoPlay: () => void;
   showChapters: boolean;
   defaultSpeed: number;
   seekStep: number;
@@ -108,6 +109,7 @@ export default function IgneelVideoPlayer({
   onSelectSubtitle,
   onLoadExternalSubtitle,
   autoPlayNext,
+  onToggleAutoPlay,
   showChapters,
   defaultSpeed,
   seekStep,
@@ -137,7 +139,6 @@ export default function IgneelVideoPlayer({
   const [hoverX, setHoverX] = useState(0);
   const [previewReady, setPreviewReady] = useState(false);
 
-  // Timeline seek highlight (shows forward/backward jump directly on timeline)
   const [seekFlash, setSeekFlash] = useState<{
     id: number;
     fromPct: number;
@@ -337,7 +338,6 @@ export default function IgneelVideoPlayer({
     }
   };
 
-  // Throttled live hover frame preview (zero FFmpeg overhead)
   const handleProgressHover = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const rawX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
@@ -356,7 +356,7 @@ export default function IgneelVideoPlayer({
       try {
         previewVideoRef.current.currentTime = targetTime;
       } catch {
-        // Ignore seek errors before metadata loads
+        // Ignore seek errors
       }
     }
   };
@@ -378,11 +378,12 @@ export default function IgneelVideoPlayer({
     (audioTracks.length > 0 ? audioTracks[0].title : "Default");
 
   const currentSubLabel =
-    subtitles.find((s) => s.id === activeSubId)?.label || "Off";
+    subtitles.length === 0
+      ? "Load"
+      : subtitles.find((s) => s.id === activeSubId)?.label || "Off";
 
   return (
     <div className="igneel-player-wrapper">
-      {/* Hidden Lightweight Video for Instant Live Hover Previews */}
       {!loadingVideo && src && (
         <video
           ref={previewVideoRef}
@@ -497,7 +498,6 @@ export default function IgneelVideoPlayer({
             onMouseMove={handleProgressHover}
             onMouseLeave={() => setHoverTime(null)}
           >
-            {/* Live Hover Preview Card (YouTube Style) */}
             {hoverTime !== null && (
               <div className="ytp-hover-preview" style={{ left: `${hoverX}px` }}>
                 <div className="ytp-preview-frame">
@@ -520,7 +520,6 @@ export default function IgneelVideoPlayer({
               <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="ytp-progress-played" style={{ width: `${progressPct}%` }} />
 
-              {/* Forward / Backward Timeline Jump Highlight */}
               {seekFlash && (
                 <div
                   key={seekFlash.id}
@@ -614,6 +613,20 @@ export default function IgneelVideoPlayer({
             </div>
 
             <div className="ytp-pill-group">
+              {/* YouTube-Style Autoplay Toggle Button */}
+              <button
+                className="ytp-autoplay-btn"
+                onClick={onToggleAutoPlay}
+                title={autoPlayNext ? "Autoplay is ON" : "Autoplay is OFF"}
+              >
+                <span className={`ytp-autoplay-track ${autoPlayNext ? "on" : ""}`}>
+                  <span className="ytp-autoplay-knob">
+                    {autoPlayNext ? <Play size={9} fill="#000" /> : <Pause size={9} fill="#000" />}
+                  </span>
+                </span>
+              </button>
+
+              {/* Subtitles (CC) Button: Only shows Load Subtitles if no built-in subtitles */}
               <div className="ytp-settings-anchor">
                 <button
                   className={`ytp-btn ${activeSubId ? "active-icon" : ""}`}
@@ -628,39 +641,43 @@ export default function IgneelVideoPlayer({
 
                 {subsOpen && (
                   <div className="ytp-settings-menu">
-                    <div className="ytp-menu-title-row">
-                      <span>Subtitles / CC</span>
-                    </div>
-                    <button
-                      className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
-                      onClick={() => {
-                        onSelectSubtitle(null);
-                        setSubsOpen(false);
-                      }}
-                    >
-                      <span className="ytp-check-slot">
-                        {activeSubId === null && <Check size={14} />}
-                      </span>
-                      <span>Off</span>
-                    </button>
+                    {subtitles.length > 0 && (
+                      <>
+                        <div className="ytp-menu-title-row">
+                          <span>Subtitles / CC</span>
+                        </div>
+                        <button
+                          className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
+                          onClick={() => {
+                            onSelectSubtitle(null);
+                            setSubsOpen(false);
+                          }}
+                        >
+                          <span className="ytp-check-slot">
+                            {activeSubId === null && <Check size={14} />}
+                          </span>
+                          <span>Off</span>
+                        </button>
 
-                    {subtitles.map((sub) => (
-                      <button
-                        key={sub.id}
-                        className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
-                        onClick={() => {
-                          onSelectSubtitle(sub);
-                          setSubsOpen(false);
-                        }}
-                      >
-                        <span className="ytp-check-slot">
-                          {activeSubId === sub.id && <Check size={14} />}
-                        </span>
-                        <span className="ytp-option-label">{sub.label}</span>
-                      </button>
-                    ))}
+                        {subtitles.map((sub) => (
+                          <button
+                            key={sub.id}
+                            className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
+                            onClick={() => {
+                              onSelectSubtitle(sub);
+                              setSubsOpen(false);
+                            }}
+                          >
+                            <span className="ytp-check-slot">
+                              {activeSubId === sub.id && <Check size={14} />}
+                            </span>
+                            <span className="ytp-option-label">{sub.label}</span>
+                          </button>
+                        ))}
+                        <div className="ytp-menu-divider" />
+                      </>
+                    )}
 
-                    <div className="ytp-menu-divider" />
                     <button
                       className="ytp-load-sub-btn"
                       onClick={() => {
@@ -669,12 +686,13 @@ export default function IgneelVideoPlayer({
                       }}
                     >
                       <FolderOpen size={14} />
-                      <span>Load .srt / .vtt file...</span>
+                      <span>Load subtitles (.srt / .vtt)</span>
                     </button>
                   </div>
                 )}
               </div>
 
+              {/* Settings Gear */}
               <div className="ytp-settings-anchor">
                 <button
                   className={`ytp-btn ytp-gear ${settingsOpen ? "open" : ""}`}
@@ -823,36 +841,40 @@ export default function IgneelVideoPlayer({
                           <ChevronLeft size={16} /> Subtitles/CC
                         </button>
                         <div className="ytp-menu-divider" />
-                        <div className="ytp-submenu-list">
-                          <button
-                            className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
-                            onClick={() => {
-                              onSelectSubtitle(null);
-                              setSettingsOpen(false);
-                            }}
-                          >
-                            <span className="ytp-check-slot">
-                              {activeSubId === null && <Check size={14} />}
-                            </span>
-                            <span>Off</span>
-                          </button>
-                          {subtitles.map((sub) => (
-                            <button
-                              key={sub.id}
-                              className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
-                              onClick={() => {
-                                onSelectSubtitle(sub);
-                                setSettingsOpen(false);
-                              }}
-                            >
-                              <span className="ytp-check-slot">
-                                {activeSubId === sub.id && <Check size={14} />}
-                              </span>
-                              <span className="ytp-option-label">{sub.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                        <div className="ytp-menu-divider" />
+                        {subtitles.length > 0 && (
+                          <>
+                            <div className="ytp-submenu-list">
+                              <button
+                                className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
+                                onClick={() => {
+                                  onSelectSubtitle(null);
+                                  setSettingsOpen(false);
+                                }}
+                              >
+                                <span className="ytp-check-slot">
+                                  {activeSubId === null && <Check size={14} />}
+                                </span>
+                                <span>Off</span>
+                              </button>
+                              {subtitles.map((sub) => (
+                                <button
+                                  key={sub.id}
+                                  className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
+                                  onClick={() => {
+                                    onSelectSubtitle(sub);
+                                    setSettingsOpen(false);
+                                  }}
+                                >
+                                  <span className="ytp-check-slot">
+                                    {activeSubId === sub.id && <Check size={14} />}
+                                  </span>
+                                  <span className="ytp-option-label">{sub.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                            <div className="ytp-menu-divider" />
+                          </>
+                        )}
                         <button
                           className="ytp-load-sub-btn"
                           onClick={() => {
@@ -861,7 +883,7 @@ export default function IgneelVideoPlayer({
                           }}
                         >
                           <FolderOpen size={14} />
-                          <span>Load .srt / .vtt file...</span>
+                          <span>Load subtitles (.srt / .vtt)</span>
                         </button>
                       </>
                     )}
@@ -910,7 +932,10 @@ export default function IgneelVideoPlayer({
                 >
                   <div className="chapter-thumb">
                     {c.thumb ? (
-                      <img src={convertFileSrc(c.thumb)} alt={c.title} />
+                      <img
+                        src={c.thumb.startsWith("http") ? c.thumb : convertFileSrc(c.thumb)}
+                        alt={c.title}
+                      />
                     ) : (
                       <div className="chapter-thumb-fallback">#{c.id + 1}</div>
                     )}

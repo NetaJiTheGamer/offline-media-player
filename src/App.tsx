@@ -30,6 +30,12 @@ import {
   ClipboardPaste,
   Pencil,
   ChevronRight,
+  Star,
+  Tag,
+  Plus,
+  Clock,
+  LayoutGrid,
+  List,
 } from "lucide-react";
 import IgneelVideoPlayer, {
   ChapterInfo,
@@ -62,12 +68,21 @@ interface VideoMetadata {
   subtitles: SubtitleTrack[];
 }
 
+interface InputModalState {
+  title: string;
+  placeholder: string;
+  confirmLabel: string;
+  onConfirm: (value: string) => void;
+}
+
 type Mode = "video" | "music";
 type SettingsTab = "universal" | "video" | "music";
+type FolderViewMode = "thumbnail" | "simple";
 
 interface AppSettings {
   defaultMode: Mode;
   smoothTransitions: boolean;
+  defaultFolderView: FolderViewMode;
   autoPlayNextVideo: boolean;
   autoLoadSubtitles: boolean;
   defaultVideoSpeed: number;
@@ -82,6 +97,7 @@ interface AppSettings {
 const DEFAULT_SETTINGS: AppSettings = {
   defaultMode: "video",
   smoothTransitions: true,
+  defaultFolderView: "thumbnail",
   autoPlayNextVideo: true,
   autoLoadSubtitles: true,
   defaultVideoSpeed: 1,
@@ -160,33 +176,40 @@ const MOCK_META: VideoMetadata = {
   duration: 596,
   video_codec: "h264",
   chapters: [
-    { id: 0, title: "Intro & Forest Morning", start: 0, end: 120, thumb: null },
-    { id: 1, title: "The Three Rodents", start: 120, end: 290, thumb: null },
-    { id: 2, title: "Setting the Traps", start: 290, end: 460, thumb: null },
-    { id: 3, title: "Final Showdown", start: 460, end: 596, thumb: null },
+    {
+      id: 0,
+      title: "Intro & Forest Morning",
+      start: 0,
+      end: 120,
+      thumb: "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg?x11217",
+    },
+    {
+      id: 1,
+      title: "The Three Rodents",
+      start: 120,
+      end: 290,
+      thumb: "https://upload.wikimedia.org/wikipedia/commons/e/e8/Elephants_Dream_s5_both.jpg",
+    },
+    {
+      id: 2,
+      title: "Setting the Traps",
+      start: 290,
+      end: 460,
+      thumb: "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg",
+    },
+    {
+      id: 3,
+      title: "Final Showdown",
+      start: 460,
+      end: 596,
+      thumb: "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg?x11217",
+    },
   ],
   audio_tracks: [
     { index: 0, stream_index: 1, language: "ENG", title: "English 5.1", codec: "aac" },
     { index: 1, stream_index: 2, language: "JPN", title: "Japanese Stereo", codec: "aac" },
   ],
-  subtitles: [
-    {
-      id: "mock_en",
-      label: "English (Embedded)",
-      language: "ENG",
-      source: "embedded",
-      stream_index: 3,
-      file_path: null,
-    },
-    {
-      id: "mock_hi",
-      label: "Hindi (External .srt)",
-      language: "HIN",
-      source: "external",
-      stream_index: null,
-      file_path: null,
-    },
-  ],
+  subtitles: [],
 };
 
 function formatTime(sec: number): string {
@@ -196,11 +219,11 @@ function formatTime(sec: number): string {
   return `${m}:${s < 10 ? "0" : ""}${s}`;
 }
 
-function matchesSearch(file: MediaFile, query: string): boolean {
+function matchesSearch(file: MediaFile, query: string, tags: string[] = []): boolean {
   const cleaned = query.trim().toLowerCase();
   if (!cleaned) return true;
   const tokens = cleaned.split(/\s+/).filter(Boolean);
-  const haystack = `${file.name} ${file.folder} ${file.ext}`.toLowerCase();
+  const haystack = `${file.name} ${file.folder} ${file.ext} ${tags.join(" ")}`.toLowerCase();
   return tokens.every((t) => haystack.includes(t));
 }
 
@@ -227,6 +250,24 @@ function updateFolderTree(
   });
 }
 
+function removeVideoFromFolderTree(list: AppFolder[], videoPath: string): AppFolder[] {
+  return list.map((f) => ({
+    ...f,
+    videos: f.videos.filter((v) => v.path !== videoPath),
+    subfolders: removeVideoFromFolderTree(f.subfolders, videoPath),
+  }));
+}
+
+function addVideoToFolderById(list: AppFolder[], folderId: string, video: MediaFile): AppFolder[] {
+  return list.map((f) => {
+    if (f.id === folderId) {
+      const exists = f.videos.some((v) => v.path === video.path);
+      return exists ? f : { ...f, videos: [...f.videos, video] };
+    }
+    return { ...f, subfolders: addVideoToFolderById(f.subfolders, folderId, video) };
+  });
+}
+
 function findFolderByPath(list: AppFolder[], pathIds: string[]): AppFolder | null {
   let currentList = list;
   let found: AppFolder | null = null;
@@ -248,6 +289,17 @@ function collectBreadcrumbs(list: AppFolder[], pathIds: string[]): { id: string;
     currentList = f.subfolders;
   }
   return crumbs;
+}
+
+function getFirstFolderThumb(folder: AppFolder, thumbs: Record<string, string>): string | null {
+  for (const v of folder.videos) {
+    if (thumbs[v.path]) return thumbs[v.path];
+  }
+  for (const sf of folder.subfolders) {
+    const t = getFirstFolderThumb(sf, thumbs);
+    if (t) return t;
+  }
+  return null;
 }
 
 function CapsuleToggle({
@@ -282,8 +334,33 @@ export default function App() {
   });
 
   const [mode, setMode] = useState<Mode>(() => settings.defaultMode);
+  const [folderView, setFolderView] = useState<FolderViewMode>(() => settings.defaultFolderView);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("universal");
+
+  // Custom In-App Input Modal (replaces browser window.prompt)
+  const [inputModal, setInputModal] = useState<InputModalState | null>(null);
+  const [inputModalValue, setInputModalValue] = useState("");
+
+  const openInputModal = (
+    title: string,
+    placeholder: string,
+    initialValue: string,
+    confirmLabel: string,
+    onConfirm: (val: string) => void
+  ) => {
+    setInputModalValue(initialValue);
+    setInputModal({ title, placeholder, confirmLabel, onConfirm });
+  };
+
+  const submitInputModal = () => {
+    if (!inputModal) return;
+    const trimmed = inputModalValue.trim();
+    if (!trimmed) return;
+    inputModal.onConfirm(trimmed);
+    setInputModal(null);
+    setInputModalValue("");
+  };
 
   const [folders, setFolders] = useState<string[]>(() => {
     try {
@@ -293,7 +370,6 @@ export default function App() {
     }
   });
 
-  // In-app Virtual Folders (Create, Edit, Copy, Paste, Delete)
   const [appFolders, setAppFolders] = useState<AppFolder[]>(() => {
     try {
       return JSON.parse(localStorage.getItem("igneel_app_folders") || "[]");
@@ -303,6 +379,44 @@ export default function App() {
   });
   const [currentFolderPath, setCurrentFolderPath] = useState<string[]>([]);
   const [copiedFolder, setCopiedFolder] = useState<AppFolder | null>(null);
+
+  const [recentWatch, setRecentWatch] = useState<MediaFile[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_recent_watch") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [starredIds, setStarredIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_starred") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [customTags, setCustomTags] = useState<string[]>(() => {
+    try {
+      return JSON.parse(
+        localStorage.getItem("igneel_custom_tags") || '["Favorites","4K","Watch Later"]'
+      );
+    } catch {
+      return ["Favorites", "4K", "Watch Later"];
+    }
+  });
+  const [itemTags, setItemTags] = useState<Record<string, string[]>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_item_tags") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
+  const [onlyStarred, setOnlyStarred] = useState(false);
+  const [tagPickerFor, setTagPickerFor] = useState<{ id: string; name: string } | null>(null);
+  const [newTagInput, setNewTagInput] = useState("");
+
+  const [draggedVideo, setDraggedVideo] = useState<MediaFile | null>(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
 
   const [likedPaths, setLikedPaths] = useState<string[]>(() => {
     try {
@@ -364,8 +478,28 @@ export default function App() {
   }, [appFolders]);
 
   useEffect(() => {
+    localStorage.setItem("igneel_recent_watch", JSON.stringify(recentWatch));
+  }, [recentWatch]);
+
+  useEffect(() => {
+    localStorage.setItem("igneel_starred", JSON.stringify(starredIds));
+  }, [starredIds]);
+
+  useEffect(() => {
+    localStorage.setItem("igneel_custom_tags", JSON.stringify(customTags));
+  }, [customTags]);
+
+  useEffect(() => {
+    localStorage.setItem("igneel_item_tags", JSON.stringify(itemTags));
+  }, [itemTags]);
+
+  useEffect(() => {
     setTheaterMode(settings.defaultTheaterMode);
   }, [settings.defaultTheaterMode]);
+
+  useEffect(() => {
+    setFolderView(settings.defaultFolderView);
+  }, [settings.defaultFolderView]);
 
   useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
@@ -385,7 +519,6 @@ export default function App() {
     localStorage.setItem("liked_songs", JSON.stringify(likedPaths));
   }, [likedPaths]);
 
-  // Native Drag & Drop
   useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
     let unlisten: (() => void) | undefined;
@@ -433,7 +566,65 @@ export default function App() {
     };
   }, []);
 
-  // Active folder view
+  const toggleStar = (id: string) => {
+    setStarredIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleCreateCustomTag = () => {
+    const t = newTagInput.trim();
+    if (!t) return;
+    if (!customTags.includes(t)) {
+      setCustomTags((prev) => [...prev, t]);
+    }
+    if (tagPickerFor) {
+      toggleItemTag(tagPickerFor.id, t);
+    }
+    setNewTagInput("");
+  };
+
+  const toggleItemTag = (itemId: string, tag: string) => {
+    setItemTags((prev) => {
+      const current = prev[itemId] || [];
+      const next = current.includes(tag)
+        ? current.filter((t) => t !== tag)
+        : [...current, tag];
+      return { ...prev, [itemId]: next };
+    });
+  };
+
+  const handleDeleteVideo = async (v: MediaFile) => {
+    const ok = window.confirm(
+      `Delete "${v.name}"?\n\nThis will remove it from Igneel and delete the file from your PC.`
+    );
+    if (!ok) return;
+
+    if (!IS_BROWSER_PREVIEW) {
+      try {
+        await invoke("delete_media_file", { path: v.path });
+      } catch (err) {
+        console.error("Delete error:", err);
+      }
+    }
+
+    setFiles((prev) => prev.filter((f) => f.path !== v.path));
+    setAppFolders((prev) => removeVideoFromFolderTree(prev, v.path));
+    setRecentWatch((prev) => prev.filter((r) => r.path !== v.path));
+    if (activeVideo?.path === v.path) {
+      setActiveVideo(null);
+    }
+  };
+
+  const handleMoveVideoToFolder = (video: MediaFile, targetFolderId: string) => {
+    setAppFolders((prev) => {
+      const cleaned = removeVideoFromFolderTree(prev, video.path);
+      return addVideoToFolderById(cleaned, targetFolderId, video);
+    });
+    setDraggedVideo(null);
+    setDragOverFolderId(null);
+  };
+
   const currentAppFolder = useMemo(
     () => findFolderByPath(appFolders, currentFolderPath),
     [appFolders, currentFolderPath]
@@ -446,18 +637,30 @@ export default function App() {
   const visibleSubfolders = useMemo(() => {
     const list = currentAppFolder ? currentAppFolder.subfolders : appFolders;
     const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((f) => f.name.toLowerCase().includes(q));
-  }, [appFolders, currentAppFolder, search]);
+    return list.filter((f) => {
+      if (onlyStarred && !starredIds.includes(f.id)) return false;
+      const fTags = itemTags[f.id] || [];
+      if (activeTagFilter && !fTags.includes(activeTagFilter)) return false;
+      if (!q) return true;
+      return (
+        f.name.toLowerCase().includes(q) ||
+        fTags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [appFolders, currentAppFolder, search, onlyStarred, starredIds, activeTagFilter, itemTags]);
 
   const videos = useMemo(() => {
     const sourceVideos = currentAppFolder
       ? currentAppFolder.videos
       : files.filter((f) => f.kind === "video");
-    return sourceVideos.filter((f) => matchesSearch(f, search));
-  }, [files, currentAppFolder, search]);
+    return sourceVideos.filter((f) => {
+      if (onlyStarred && !starredIds.includes(f.path)) return false;
+      const vTags = itemTags[f.path] || [];
+      if (activeTagFilter && !vTags.includes(activeTagFilter)) return false;
+      return matchesSearch(f, search, vTags);
+    });
+  }, [files, currentAppFolder, search, onlyStarred, starredIds, activeTagFilter, itemTags]);
 
-  // Pause background thumbnail generation while watching a video (zero lag!)
   useEffect(() => {
     if (IS_BROWSER_PREVIEW || activeVideo) return;
     let cancelled = false;
@@ -473,7 +676,7 @@ export default function App() {
             setThumbnails((prev) => ({ ...prev, [v.path]: convertFileSrc(thumbPath) }));
           }
         } catch {
-          // Skip if thumbnail fails
+          // Skip
         }
       }
     };
@@ -482,6 +685,41 @@ export default function App() {
       cancelled = true;
     };
   }, [videos, activeVideo]);
+
+  useEffect(() => {
+    if (IS_BROWSER_PREVIEW || !activeVideo || videoMeta.chapters.length === 0) return;
+    let cancelled = false;
+    const videoPath = activeVideo.path;
+    const chaptersSnapshot = videoMeta.chapters;
+
+    const loadChapterThumbs = async () => {
+      for (const ch of chaptersSnapshot) {
+        if (cancelled) break;
+        if (ch.thumb) continue;
+        try {
+          const thumbPath = await invoke<string>("generate_thumbnail", {
+            path: videoPath,
+            timestamp: ch.start + 1.0,
+          });
+          if (!cancelled) {
+            setVideoMeta((prev) => ({
+              ...prev,
+              chapters: prev.chapters.map((c) =>
+                c.id === ch.id ? { ...c, thumb: thumbPath } : c
+              ),
+            }));
+          }
+        } catch {
+          // Skip
+        }
+      }
+    };
+
+    loadChapterThumbs();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVideo?.path, videoMeta.chapters.length]);
 
   const allSongs = useMemo(() => files.filter((f) => f.kind === "audio"), [files]);
 
@@ -500,45 +738,46 @@ export default function App() {
     });
   }, [allSongs, musicFilter, likedPaths, search]);
 
-  // ================= IN-APP FOLDER ACTIONS =================
+  // In-app Modal Folder Creation
   const handleCreateFolder = () => {
-    const name = window.prompt("Enter new folder name:");
-    if (!name || !name.trim()) return;
-    const newFolder: AppFolder = {
-      id: `fld_${Date.now()}`,
-      name: name.trim(),
-      videos: [],
-      subfolders: [],
-    };
-    if (currentFolderPath.length === 0) {
-      setAppFolders((prev) => [...prev, newFolder]);
-    } else {
-      setAppFolders((prev) =>
-        updateFolderTree(prev, currentFolderPath, (target) => ({
-          ...target,
-          subfolders: [...target.subfolders, newFolder],
-        }))
-      );
-    }
+    openInputModal("Create New Folder", "Enter folder name...", "", "Create", (name) => {
+      const newFolder: AppFolder = {
+        id: `fld_${Date.now()}`,
+        name,
+        videos: [],
+        subfolders: [],
+      };
+      if (currentFolderPath.length === 0) {
+        setAppFolders((prev) => [...prev, newFolder]);
+      } else {
+        setAppFolders((prev) =>
+          updateFolderTree(prev, currentFolderPath, (target) => ({
+            ...target,
+            subfolders: [...target.subfolders, newFolder],
+          }))
+        );
+      }
+    });
   };
 
+  // In-app Modal Folder Rename
   const handleRenameFolder = (folderId: string, currentName: string) => {
-    const nextName = window.prompt("Rename folder:", currentName);
-    if (!nextName || !nextName.trim()) return;
-    if (currentFolderPath.length === 0) {
-      setAppFolders((prev) =>
-        prev.map((f) => (f.id === folderId ? { ...f, name: nextName.trim() } : f))
-      );
-    } else {
-      setAppFolders((prev) =>
-        updateFolderTree(prev, currentFolderPath, (target) => ({
-          ...target,
-          subfolders: target.subfolders.map((sf) =>
-            sf.id === folderId ? { ...sf, name: nextName.trim() } : sf
-          ),
-        }))
-      );
-    }
+    openInputModal("Rename Folder", "Enter new folder name...", currentName, "Save", (nextName) => {
+      if (currentFolderPath.length === 0) {
+        setAppFolders((prev) =>
+          prev.map((f) => (f.id === folderId ? { ...f, name: nextName } : f))
+        );
+      } else {
+        setAppFolders((prev) =>
+          updateFolderTree(prev, currentFolderPath, (target) => ({
+            ...target,
+            subfolders: target.subfolders.map((sf) =>
+              sf.id === folderId ? { ...sf, name: nextName } : sf
+            ),
+          }))
+        );
+      }
+    });
   };
 
   const handleDeleteFolder = (folderId: string) => {
@@ -573,7 +812,6 @@ export default function App() {
     }
   };
 
-  // Add individual video files (shows video files directly)
   const handleAddVideoFiles = async () => {
     if (IS_BROWSER_PREVIEW) {
       alert("Browser Preview Mode: File picker works in the Windows .exe.");
@@ -611,7 +849,6 @@ export default function App() {
     }
   };
 
-  // Add a whole PC folder (shows as a matching folder with its videos inside)
   const handleAddFolder = async () => {
     if (IS_BROWSER_PREVIEW) {
       alert("Browser Preview Mode: Sample media is already loaded. Folder picker works in the Windows .exe.");
@@ -656,6 +893,7 @@ export default function App() {
     setFolders([]);
     setAppFolders([]);
     setCurrentFolderPath([]);
+    setRecentWatch([]);
     setFiles(IS_BROWSER_PREVIEW ? MOCK_FILES : []);
     setActiveVideo(null);
     setActiveTrack(null);
@@ -696,12 +934,14 @@ export default function App() {
     }
   };
 
-  // INSTANT PLAYBACK: Stream immediately, probe metadata asynchronously in background
   const playVideo = async (v: MediaFile, audioIndex = 0) => {
     if (audioRef.current) {
       audioRef.current.pause();
       setIsPlaying(false);
     }
+
+    setRecentWatch((prev) => [v, ...prev.filter((r) => r.path !== v.path)].slice(0, 12));
+
     setActiveVideo(v);
     setSelectedAudioIndex(audioIndex);
     setActiveSubId(null);
@@ -714,7 +954,6 @@ export default function App() {
       return;
     }
 
-    // If switching to secondary audio track, remux via FFmpeg
     if (audioIndex > 0) {
       setLoadingVideo(true);
       try {
@@ -732,11 +971,16 @@ export default function App() {
       return;
     }
 
-    // Start playing immediately with ZERO wait!
+    setVideoMeta({
+      duration: 0,
+      video_codec: "",
+      chapters: [],
+      audio_tracks: [],
+      subtitles: [],
+    });
     setLoadingVideo(false);
     setPlayableVideoUrl(convertFileSrc(v.path));
 
-    // Probe chapters, audio tracks, and subtitles in the background
     invoke<VideoMetadata>("probe_video", { path: v.path })
       .then((meta) => {
         setVideoMeta(meta);
@@ -747,7 +991,6 @@ export default function App() {
       .catch(() => {});
   };
 
-  // Automatic fallback if native video element cannot decode format (e.g., HEVC/AVI)
   const handleVideoPlaybackError = async () => {
     if (!activeVideo || IS_BROWSER_PREVIEW) return;
     if (remuxTriedRef.current === activeVideo.path) return;
@@ -888,7 +1131,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Bar */}
       <header className="topbar">
         <div className="topbar-left">
           <div
@@ -912,7 +1154,7 @@ export default function App() {
               type="text"
               placeholder={
                 mode === "video"
-                  ? "Search videos, folders, formats..."
+                  ? "Search videos, folders, tags..."
                   : "Search songs, folders, formats..."
               }
               value={search}
@@ -960,7 +1202,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main View */}
       <main
         key={mode}
         className={`main-area ${settings.smoothTransitions ? "mode-fade" : ""}`}
@@ -973,9 +1214,12 @@ export default function App() {
           activeVideo ? (
             <div className={`watch-layout ${theaterMode ? "theater" : ""}`}>
               <div className="watch-primary">
-                <button className="back-btn" onClick={() => setActiveVideo(null)}>
-                  <ArrowLeft size={16} /> Back to Videos
-                </button>
+                {!theaterMode && (
+                  <button className="back-btn" onClick={() => setActiveVideo(null)}>
+                    <ArrowLeft size={16} /> Back to Videos
+                  </button>
+                )}
+
                 <div className="video-stage">
                   <IgneelVideoPlayer
                     src={playableVideoUrl}
@@ -997,19 +1241,30 @@ export default function App() {
                     onSelectSubtitle={handleSelectSubtitle}
                     onLoadExternalSubtitle={handleLoadExternalSubtitle}
                     autoPlayNext={settings.autoPlayNextVideo}
+                    onToggleAutoPlay={() =>
+                      updateSetting("autoPlayNextVideo", !settings.autoPlayNextVideo)
+                    }
                     showChapters={settings.showChaptersStrip}
                     defaultSpeed={settings.defaultVideoSpeed}
                     seekStep={settings.seekStepSeconds}
                   />
                 </div>
-                <h1 className="watch-title">{activeVideo.name}</h1>
-                <div className="watch-meta">
-                  <span className="channel-badge">{activeVideo.folder}</span>
-                  <span>
-                    {activeVideo.ext} • {activeVideo.size_mb} MB
-                    {videoMeta.subtitles.length > 0 && ` • ${videoMeta.subtitles.length} Subtitles`}
-                    {videoMeta.audio_tracks.length > 1 && ` • ${videoMeta.audio_tracks.length} Audio Tracks`}
-                  </span>
+
+                <div className="watch-info-block">
+                  {theaterMode && (
+                    <button className="back-btn" onClick={() => setActiveVideo(null)}>
+                      <ArrowLeft size={16} /> Back to Videos
+                    </button>
+                  )}
+                  <h1 className="watch-title">{activeVideo.name}</h1>
+                  <div className="watch-meta">
+                    <span className="channel-badge">{activeVideo.folder}</span>
+                    <span>
+                      {activeVideo.ext} • {activeVideo.size_mb} MB
+                      {videoMeta.subtitles.length > 0 && ` • ${videoMeta.subtitles.length} Subtitles`}
+                      {videoMeta.audio_tracks.length > 1 && ` • ${videoMeta.audio_tracks.length} Audio Tracks`}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1045,7 +1300,81 @@ export default function App() {
             </div>
           ) : (
             <div className="yt-grid-container">
-              {/* Folder Manager Toolbar & Breadcrumbs */}
+              {currentFolderPath.length === 0 && recentWatch.length > 0 && !search && (
+                <div className="recent-section">
+                  <div className="section-heading">
+                    <Clock size={15} />
+                    <span>Recently Watched</span>
+                  </div>
+                  <div className="recent-strip">
+                    {recentWatch.map((v) => (
+                      <div
+                        key={v.path}
+                        className="recent-card"
+                        onClick={() => playVideo(v)}
+                      >
+                        <div className="recent-thumb">
+                          {thumbnails[v.path] ? (
+                            <img src={thumbnails[v.path]} alt={v.name} />
+                          ) : (
+                            <div className="thumb-placeholder">
+                              <Film size={20} />
+                            </div>
+                          )}
+                          <span className="ext-tag">{v.ext}</span>
+                        </div>
+                        <div className="recent-name">{v.name}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="filter-chips-bar">
+                <button
+                  className={`filter-chip ${!onlyStarred && !activeTagFilter ? "active" : ""}`}
+                  onClick={() => {
+                    setOnlyStarred(false);
+                    setActiveTagFilter(null);
+                  }}
+                >
+                  All
+                </button>
+                <button
+                  className={`filter-chip star-chip ${onlyStarred ? "active" : ""}`}
+                  onClick={() => setOnlyStarred((s) => !s)}
+                >
+                  <Star size={13} fill={onlyStarred ? "currentColor" : "none"} /> Starred
+                </button>
+                {customTags.map((t) => (
+                  <button
+                    key={t}
+                    className={`filter-chip ${activeTagFilter === t ? "active" : ""}`}
+                    onClick={() => setActiveTagFilter(activeTagFilter === t ? null : t)}
+                  >
+                    <Tag size={12} /> {t}
+                  </button>
+                ))}
+                <button
+                  className="filter-chip add-tag-chip"
+                  onClick={() =>
+                    openInputModal(
+                      "Create Keyword Tag",
+                      "Enter tag name (e.g. Anime, 4K)...",
+                      "",
+                      "Create Tag",
+                      (name) => {
+                        if (!customTags.includes(name)) {
+                          setCustomTags((prev) => [...prev, name]);
+                        }
+                      }
+                    )
+                  }
+                >
+                  <Plus size={13} /> New Tag
+                </button>
+              </div>
+
               <div className="folder-toolbar">
                 <div className="breadcrumbs">
                   <button
@@ -1072,6 +1401,23 @@ export default function App() {
                 </div>
 
                 <div className="folder-toolbar-actions">
+                  <div className="view-switch">
+                    <button
+                      className={folderView === "thumbnail" ? "active" : ""}
+                      onClick={() => setFolderView("thumbnail")}
+                      title="Thumbnail Folder & Video View"
+                    >
+                      <LayoutGrid size={14} />
+                    </button>
+                    <button
+                      className={folderView === "simple" ? "active" : ""}
+                      onClick={() => setFolderView("simple")}
+                      title="Simple Folder & Video View"
+                    >
+                      <List size={14} />
+                    </button>
+                  </div>
+
                   <button className="toolbar-btn" onClick={handleCreateFolder}>
                     <FolderPlus size={14} /> New Folder
                   </button>
@@ -1086,65 +1432,180 @@ export default function App() {
                 </div>
               </div>
 
-              {/* In-App Folders Grid */}
+              {/* Folders Section */}
               {visibleSubfolders.length > 0 && (
-                <div className="app-folders-grid">
-                  {visibleSubfolders.map((fld) => (
-                    <div
-                      key={fld.id}
-                      className="app-folder-card"
-                      onClick={() => setCurrentFolderPath([...currentFolderPath, fld.id])}
-                    >
-                      <div className="app-folder-left">
-                        <Folder size={22} className="app-folder-icon" />
-                        <div className="app-folder-info">
-                          <div className="app-folder-name">{fld.name}</div>
-                          <div className="app-folder-meta">
-                            {fld.videos.length} videos
-                            {fld.subfolders.length > 0
-                              ? ` • ${fld.subfolders.length} folders`
-                              : ""}
+                <div
+                  className={
+                    folderView === "thumbnail"
+                      ? "app-folders-thumb-grid"
+                      : "app-folders-grid"
+                  }
+                >
+                  {visibleSubfolders.map((fld) => {
+                    const isStarred = starredIds.includes(fld.id);
+                    const fTags = itemTags[fld.id] || [];
+                    const previewThumb = getFirstFolderThumb(fld, thumbnails);
+                    const isDropTarget = dragOverFolderId === fld.id;
+
+                    if (folderView === "thumbnail") {
+                      return (
+                        <div
+                          key={fld.id}
+                          className={`folder-thumb-card ${isDropTarget ? "drop-target" : ""}`}
+                          onClick={() => setCurrentFolderPath([...currentFolderPath, fld.id])}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setDragOverFolderId(fld.id);
+                          }}
+                          onDragLeave={() => setDragOverFolderId(null)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (draggedVideo) {
+                              handleMoveVideoToFolder(draggedVideo, fld.id);
+                            }
+                          }}
+                        >
+                          <div className="folder-thumb-preview">
+                            {previewThumb ? (
+                              <img src={previewThumb} alt={fld.name} />
+                            ) : (
+                              <div className="folder-thumb-empty">
+                                <Folder size={34} />
+                              </div>
+                            )}
+                            <span className="folder-count-badge">
+                              <Folder size={11} /> {fld.videos.length}
+                            </span>
+                            <div
+                              className="card-hover-actions"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                className={isStarred ? "starred" : ""}
+                                title="Star folder"
+                                onClick={() => toggleStar(fld.id)}
+                              >
+                                <Star size={14} fill={isStarred ? "currentColor" : "none"} />
+                              </button>
+                              <button
+                                title="Tags"
+                                onClick={() => setTagPickerFor({ id: fld.id, name: fld.name })}
+                              >
+                                <Tag size={14} />
+                              </button>
+                              <button
+                                title="Rename"
+                                onClick={() => handleRenameFolder(fld.id, fld.name)}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button title="Copy" onClick={() => handleCopyFolder(fld)}>
+                                <Copy size={13} />
+                              </button>
+                              <button
+                                title="Delete"
+                                className="del"
+                                onClick={() => handleDeleteFolder(fld.id)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="folder-thumb-body">
+                            <div className="app-folder-name">{fld.name}</div>
+                            {fTags.length > 0 && (
+                              <div className="item-tags-row">
+                                {fTags.map((t) => (
+                                  <span key={t} className="mini-tag">
+                                    {t}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
-                      </div>
+                      );
+                    }
+
+                    return (
                       <div
-                        className="app-folder-actions"
-                        onClick={(e) => e.stopPropagation()}
+                        key={fld.id}
+                        className={`app-folder-card ${isDropTarget ? "drop-target" : ""}`}
+                        onClick={() => setCurrentFolderPath([...currentFolderPath, fld.id])}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverFolderId(fld.id);
+                        }}
+                        onDragLeave={() => setDragOverFolderId(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (draggedVideo) {
+                            handleMoveVideoToFolder(draggedVideo, fld.id);
+                          }
+                        }}
                       >
-                        <button
-                          title="Rename"
-                          onClick={() => handleRenameFolder(fld.id, fld.name)}
+                        <div className="app-folder-left">
+                          <Folder size={22} className="app-folder-icon" />
+                          <div className="app-folder-info">
+                            <div className="app-folder-name">{fld.name}</div>
+                            <div className="app-folder-meta">
+                              {fld.videos.length} videos
+                              {fTags.length > 0 ? ` • ${fTags.join(", ")}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className="app-folder-actions"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Pencil size={13} />
-                        </button>
-                        <button title="Copy" onClick={() => handleCopyFolder(fld)}>
-                          <Copy size={13} />
-                        </button>
-                        <button
-                          title="Delete"
-                          className="del"
-                          onClick={() => handleDeleteFolder(fld.id)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                          <button
+                            className={isStarred ? "starred" : ""}
+                            title="Star"
+                            onClick={() => toggleStar(fld.id)}
+                          >
+                            <Star size={13} fill={isStarred ? "currentColor" : "none"} />
+                          </button>
+                          <button
+                            title="Tags"
+                            onClick={() => setTagPickerFor({ id: fld.id, name: fld.name })}
+                          >
+                            <Tag size={13} />
+                          </button>
+                          <button
+                            title="Rename"
+                            onClick={() => handleRenameFolder(fld.id, fld.name)}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button title="Copy" onClick={() => handleCopyFolder(fld)}>
+                            <Copy size={13} />
+                          </button>
+                          <button
+                            title="Delete"
+                            className="del"
+                            onClick={() => handleDeleteFolder(fld.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
-              {/* Videos Grid */}
+              {/* Videos Section (Respects Thumbnail vs Simple View) */}
               {videos.length === 0 && visibleSubfolders.length === 0 ? (
                 <div className="empty-state">
                   <Film size={48} className="empty-icon" />
                   <h2>
                     {currentAppFolder
                       ? `"${currentAppFolder.name}" is Empty`
-                      : "Your Video Library is Empty"}
+                      : "No Videos Found"}
                   </h2>
                   <p>
-                    {search
-                      ? `No videos matching "${search}"`
+                    {search || onlyStarred || activeTagFilter
+                      ? "Try clearing your search or tag filters."
                       : "Drag & drop videos, create a folder, or add a video file."}
                   </p>
                   <div className="empty-actions">
@@ -1156,36 +1617,148 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-              ) : (
-                <div className="yt-grid">
-                  {videos.map((v) => (
-                    <div key={v.path} className="yt-card" onClick={() => playVideo(v)}>
-                      <div className="yt-thumb">
-                        {thumbnails[v.path] ? (
-                          <img src={thumbnails[v.path]} alt={v.name} />
-                        ) : (
-                          <div className="thumb-placeholder">
-                            <Film size={32} />
+              ) : folderView === "simple" ? (
+                <div className="simple-videos-grid">
+                  {videos.map((v) => {
+                    const isStarred = starredIds.includes(v.path);
+                    const vTags = itemTags[v.path] || [];
+                    return (
+                      <div
+                        key={v.path}
+                        className="simple-video-card"
+                        draggable
+                        onDragStart={() => setDraggedVideo(v)}
+                        onDragEnd={() => {
+                          setDraggedVideo(null);
+                          setDragOverFolderId(null);
+                        }}
+                        onClick={() => playVideo(v)}
+                      >
+                        <div className="simple-video-left">
+                          <div className="simple-video-thumb">
+                            {thumbnails[v.path] ? (
+                              <img src={thumbnails[v.path]} alt={v.name} />
+                            ) : (
+                              <div className="thumb-placeholder">
+                                <Film size={16} />
+                              </div>
+                            )}
                           </div>
-                        )}
-                        <span className="ext-tag">{v.ext}</span>
-                      </div>
-                      <div className="yt-card-body">
-                        <div className="yt-avatar">{v.folder.charAt(0).toUpperCase()}</div>
-                        <div className="yt-card-text">
-                          <div className="yt-title">{v.name}</div>
-                          <div className="yt-sub">{v.folder}</div>
-                          <div className="yt-sub">{v.size_mb} MB</div>
+                          <div className="simple-video-info">
+                            <div className="simple-video-name">{v.name}</div>
+                            <div className="simple-video-meta">
+                              {v.folder} • {v.ext} • {v.size_mb} MB
+                              {vTags.length > 0 ? ` • ${vTags.join(", ")}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className="app-folder-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            className={isStarred ? "starred" : ""}
+                            title="Star video"
+                            onClick={() => toggleStar(v.path)}
+                          >
+                            <Star size={14} fill={isStarred ? "currentColor" : "none"} />
+                          </button>
+                          <button
+                            title="Assign tags"
+                            onClick={() => setTagPickerFor({ id: v.path, name: v.name })}
+                          >
+                            <Tag size={14} />
+                          </button>
+                          <button
+                            className="del"
+                            title="Delete video file"
+                            onClick={() => handleDeleteVideo(v)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="yt-grid">
+                  {videos.map((v) => {
+                    const isStarred = starredIds.includes(v.path);
+                    const vTags = itemTags[v.path] || [];
+                    return (
+                      <div
+                        key={v.path}
+                        className="yt-card"
+                        draggable
+                        onDragStart={() => setDraggedVideo(v)}
+                        onDragEnd={() => {
+                          setDraggedVideo(null);
+                          setDragOverFolderId(null);
+                        }}
+                        onClick={() => playVideo(v)}
+                      >
+                        <div className="yt-thumb">
+                          {thumbnails[v.path] ? (
+                            <img src={thumbnails[v.path]} alt={v.name} />
+                          ) : (
+                            <div className="thumb-placeholder">
+                              <Film size={32} />
+                            </div>
+                          )}
+                          <span className="ext-tag">{v.ext}</span>
+                          <div
+                            className="card-hover-actions"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              className={isStarred ? "starred" : ""}
+                              title="Star video"
+                              onClick={() => toggleStar(v.path)}
+                            >
+                              <Star size={14} fill={isStarred ? "currentColor" : "none"} />
+                            </button>
+                            <button
+                              title="Assign tags"
+                              onClick={() => setTagPickerFor({ id: v.path, name: v.name })}
+                            >
+                              <Tag size={14} />
+                            </button>
+                            <button
+                              className="del"
+                              title="Delete video file"
+                              onClick={() => handleDeleteVideo(v)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="yt-card-body">
+                          <div className="yt-avatar">{v.folder.charAt(0).toUpperCase()}</div>
+                          <div className="yt-card-text">
+                            <div className="yt-title">{v.name}</div>
+                            <div className="yt-sub">
+                              {v.folder} • {v.size_mb} MB
+                            </div>
+                            {vTags.length > 0 && (
+                              <div className="item-tags-row">
+                                {vTags.map((t) => (
+                                  <span key={t} className="mini-tag">
+                                    {t}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           )
         ) : (
-          /* ================= MODERNIZED MUSIC UI ================= */
           <div className="music-layout">
             <aside className="music-sidebar">
               <div className="sidebar-section">
@@ -1339,7 +1912,92 @@ export default function App() {
         )}
       </main>
 
-      {/* ================= FULL-SCREEN SETTINGS ================= */}
+      {/* Custom In-App Input Modal (Create Folder / Rename Folder / New Tag) */}
+      {inputModal && (
+        <div className="modal-backdrop" onClick={() => setInputModal(null)}>
+          <div className="input-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <Folder size={18} />
+                <h3>{inputModal.title}</h3>
+              </div>
+              <button className="modal-close" onClick={() => setInputModal(null)}>
+                <X size={17} />
+              </button>
+            </div>
+            <div className="input-modal-body">
+              <input
+                type="text"
+                autoFocus
+                placeholder={inputModal.placeholder}
+                value={inputModalValue}
+                onChange={(e) => setInputModalValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submitInputModal();
+                  if (e.key === "Escape") setInputModal(null);
+                }}
+              />
+              <div className="input-modal-actions">
+                <button className="secondary-btn" onClick={() => setInputModal(null)}>
+                  Cancel
+                </button>
+                <button className="primary-cta" onClick={submitInputModal}>
+                  {inputModal.confirmLabel}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tag Picker Modal */}
+      {tagPickerFor && (
+        <div className="modal-backdrop" onClick={() => setTagPickerFor(null)}>
+          <div className="tag-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <Tag size={17} />
+                <h3>Tags for "{tagPickerFor.name}"</h3>
+              </div>
+              <button className="modal-close" onClick={() => setTagPickerFor(null)}>
+                <X size={17} />
+              </button>
+            </div>
+            <div className="tag-modal-body">
+              <div className="tag-create-row">
+                <input
+                  type="text"
+                  placeholder="Create new keyword tag..."
+                  value={newTagInput}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleCreateCustomTag();
+                  }}
+                />
+                <button className="small-btn" onClick={handleCreateCustomTag}>
+                  <Plus size={14} /> Add
+                </button>
+              </div>
+              <div className="tag-picker-grid">
+                {customTags.map((t) => {
+                  const applied = (itemTags[tagPickerFor.id] || []).includes(t);
+                  return (
+                    <button
+                      key={t}
+                      className={`filter-chip ${applied ? "active" : ""}`}
+                      onClick={() => toggleItemTag(tagPickerFor.id, t)}
+                    >
+                      <Tag size={12} /> {t}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Settings */}
       {settingsModalOpen && (
         <div className="fullscreen-settings">
           <div className="fs-settings-header">
@@ -1428,6 +2086,23 @@ export default function App() {
                     >
                       <option value="video">Video Player</option>
                       <option value="music">Music Player</option>
+                    </select>
+                  </div>
+
+                  <div className="setting-row">
+                    <div>
+                      <div className="setting-label">Default Folder & Video View</div>
+                      <div className="setting-desc">Choose thumbnail cards or compact simple cards</div>
+                    </div>
+                    <select
+                      className="setting-select"
+                      value={settings.defaultFolderView}
+                      onChange={(e) =>
+                        updateSetting("defaultFolderView", e.target.value as FolderViewMode)
+                      }
+                    >
+                      <option value="thumbnail">Thumbnail Folder & Video</option>
+                      <option value="simple">Simple Folder & Video</option>
                     </select>
                   </div>
 

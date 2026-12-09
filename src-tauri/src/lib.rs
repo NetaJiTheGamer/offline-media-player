@@ -197,6 +197,15 @@ fn inspect_dropped_paths(paths: Vec<String>) -> Vec<MediaFile> {
 }
 
 #[tauri::command]
+fn delete_media_file(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if p.exists() && p.is_file() {
+        fs::remove_file(p).map_err(|e| format!("Failed to delete file: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Result<String, String> {
     let thumbs_dir = cache_dir(&app, "thumbs");
     let key = hash_key(&format!("{}_{:.1}", path, timestamp));
@@ -319,7 +328,6 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                 }
             }
 
-            // Fast chapter parsing (no blocking FFmpeg thumbnail calls here)
             if let Some(chaps) = json["chapters"].as_array() {
                 for (i, c) in chaps.iter().enumerate() {
                     let start = c["start_time"]
@@ -347,7 +355,6 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
         }
     }
 
-    // Scan for external .srt / .vtt subtitles in the same folder
     let vid_path = Path::new(&path);
     if let (Some(parent), Some(stem)) = (
         vid_path.parent(),
@@ -518,6 +525,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_folders,
             inspect_dropped_paths,
+            delete_media_file,
             generate_thumbnail,
             probe_video,
             extract_subtitle,
