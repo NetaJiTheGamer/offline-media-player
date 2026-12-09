@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
-  Play, Pause, SkipForward, Volume2, Volume1, VolumeX, Settings,
+  Play, Pause, SkipBack, SkipForward, Volume2, Volume1, VolumeX, Settings,
   Maximize, Minimize, RectangleHorizontal, PictureInPicture2,
   RotateCcw, RotateCw, Check, Subtitles, ListVideo, AudioLines,
   Gauge, ChevronRight, ChevronLeft, FolderOpen, Repeat, X, Maximize2, GripHorizontal,
@@ -11,13 +11,20 @@ export interface ChapterInfo { id: number; title: string; start: number; end: nu
 export interface AudioTrack { index: number; stream_index: number; language: string; title: string; codec: string; }
 export interface SubtitleTrack { id: string; label: string; language: string; source: "embedded" | "external"; stream_index?: number | null; file_path?: string | null; }
 export type AudioChannelMode = "stereo" | "mono" | "left" | "right";
-export interface AudioEngineConfig { gains: number[]; channelMode: AudioChannelMode; }
+export interface AudioEngineConfig {
+  gains: number[];
+  channelMode: AudioChannelMode;
+  spatial8D?: boolean;
+  spatial8DSpeed?: number;
+}
 
 interface IgneelVideoPlayerProps {
   src: string;
   title: string;
   loadingVideo: boolean;
+  hasPrev: boolean;
   hasNext: boolean;
+  onPrev: () => void;
   onNext: () => void;
   onPlaybackError: () => void;
   theater: boolean;
@@ -58,6 +65,9 @@ interface AudioPipeline {
   gainRtoL: GainNode;
   gainLtoR: GainNode;
   gainRtoR: GainNode;
+  panner: StereoPannerNode;
+  lfo: OscillatorNode;
+  lfoGain: GainNode;
 }
 
 const audioPipelines = new WeakMap<HTMLMediaElement, AudioPipeline>();
@@ -98,9 +108,22 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       gainRtoL.connect(merger, 0, 0);
       gainLtoR.connect(merger, 0, 1);
       gainRtoR.connect(merger, 0, 1);
-      merger.connect(ctx.destination);
 
-      pipe = { ctx, filters, splitter, merger, gainLtoL, gainRtoL, gainLtoR, gainRtoR };
+      // 8D Spatial Rotating Panner
+      const panner = ctx.createStereoPanner();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = "sine";
+      lfo.frequency.value = 0.18;
+      lfoGain.gain.value = 0;
+      lfo.connect(lfoGain);
+      lfoGain.connect(panner.pan);
+      lfo.start();
+
+      merger.connect(panner);
+      panner.connect(ctx.destination);
+
+      pipe = { ctx, filters, splitter, merger, gainLtoL, gainRtoL, gainLtoR, gainRtoR, panner, lfo, lfoGain };
       audioPipelines.set(el, pipe);
     }
 
@@ -120,6 +143,14 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       pipe.gainLtoL.gain.value = 0; pipe.gainRtoL.gain.value = 0;
       pipe.gainLtoR.gain.value = 0.5; pipe.gainRtoR.gain.value = 0.5;
     }
+
+    if (config.spatial8D) {
+      pipe.lfo.frequency.value = config.spatial8DSpeed ?? 0.18;
+      pipe.lfoGain.gain.value = 0.92;
+    } else {
+      pipe.lfoGain.gain.value = 0;
+      pipe.panner.pan.value = 0;
+    }
   } catch { /* ignore */ }
 }
 
@@ -132,7 +163,7 @@ function formatTime(sec: number): string {
 }
 
 export default function IgneelVideoPlayer({
-  src, title, loadingVideo, hasNext, onNext, onPlaybackError,
+  src, title, loadingVideo, hasPrev, hasNext, onPrev, onNext, onPlaybackError,
   theater, onToggleTheater, pauseSignal, chapters, audioTracks,
   selectedAudioIndex, onSelectAudioTrack, subtitles, activeSubId,
   activeSubUrl, onSelectSubtitle, onLoadExternalSubtitle, autoPlayNext,
@@ -175,10 +206,7 @@ export default function IgneelVideoPlayer({
     if (!title) return;
     document.title = title;
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title,
-        artist: "Igneel",
-      });
+      navigator.mediaSession.metadata = new MediaMetadata({ title, artist: "Igneel" });
     }
   }, [title]);
 
@@ -487,12 +515,13 @@ export default function IgneelVideoPlayer({
 
               <div className="ytp-controls-row">
                 <div className="ytp-pill-group">
+                  {hasPrev && <button className="ytp-btn" onClick={onPrev} title="Previous video"><SkipBack size={19} fill="#fff" /></button>}
                   <button className="ytp-btn ytp-play-btn" onClick={togglePlay} title={playing ? "Pause (k)" : "Play (k)"}>
                     {playing ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" />}
                   </button>
+                  {hasNext && <button className="ytp-btn" onClick={onNext} title="Next video"><SkipForward size={19} fill="#fff" /></button>}
                   <button className="ytp-btn" onClick={() => seekBy(-seekStep)} title={`Back ${seekStep}s`}><RotateCcw size={17} /></button>
                   <button className="ytp-btn" onClick={() => seekBy(seekStep)} title={`Forward ${seekStep}s`}><RotateCw size={17} /></button>
-                  {hasNext && <button className="ytp-btn" onClick={onNext} title="Next video"><SkipForward size={19} fill="#fff" /></button>}
 
                   <div className="ytp-volume-group">
                     <button className="ytp-btn" onClick={() => setMuted((m) => !m)} title={muted ? "Unmute (m)" : "Mute (m)"}>
