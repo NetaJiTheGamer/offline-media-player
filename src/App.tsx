@@ -20,6 +20,7 @@ import {
   ListMusic,
   Trash2,
 } from "lucide-react";
+import IgneelVideoPlayer from "./IgneelVideoPlayer";
 import "./App.css";
 
 interface MediaFile {
@@ -62,7 +63,8 @@ export default function App() {
 
   // Video state
   const [activeVideo, setActiveVideo] = useState<MediaFile | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [videoPauseSignal, setVideoPauseSignal] = useState(0);
 
   // Music state
   const [musicFilter, setMusicFilter] = useState<string>("ALL");
@@ -143,7 +145,6 @@ export default function App() {
     );
   };
 
-  // Start a video (pauses music automatically)
   const playVideo = (v: MediaFile) => {
     if (audioRef.current) {
       audioRef.current.pause();
@@ -152,11 +153,8 @@ export default function App() {
     setActiveVideo(v);
   };
 
-  // Start a song (pauses video automatically)
   const playTrack = (track: MediaFile) => {
-    if (videoRef.current) {
-      videoRef.current.pause();
-    }
+    setVideoPauseSignal((n) => n + 1);
     setActiveTrack(track);
     setIsPlaying(true);
   };
@@ -219,16 +217,14 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Persistent Top Bar */}
       <header className="topbar">
         <div className="brand" onClick={() => setActiveVideo(null)}>
           <div className={`brand-dot ${mode}`}>
             {mode === "video" ? <Film size={16} /> : <Music size={16} />}
           </div>
-          <span>OfflineHub</span>
+          <span>Igneel</span>
         </div>
 
-        {/* Center Video / Music Toggle */}
         <div className="mode-toggle">
           <button
             className={`toggle-btn ${mode === "video" ? "active video" : ""}`}
@@ -244,7 +240,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* Search + Add Folder */}
         <div className="topbar-actions">
           <div className="search-box">
             <Search size={15} className="search-icon" />
@@ -270,7 +265,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area */}
       <main className="main-area">
         {folders.length === 0 ? (
           <div className="empty-state">
@@ -286,21 +280,21 @@ export default function App() {
             <p>Scanning folders...</p>
           </div>
         ) : mode === "video" ? (
-          /* ================= VIDEO MODE (YOUTUBE UI) ================= */
           activeVideo ? (
-            <div className="watch-layout">
+            <div className={`watch-layout ${theaterMode ? "theater" : ""}`}>
               <div className="watch-primary">
                 <button className="back-btn" onClick={() => setActiveVideo(null)}>
                   <ArrowLeft size={16} /> Back to Videos
                 </button>
                 <div className="video-stage">
-                  <video
-                    ref={videoRef}
-                    key={activeVideo.path}
+                  <IgneelVideoPlayer
                     src={convertFileSrc(activeVideo.path)}
-                    controls
-                    autoPlay
-                    onEnded={playNextVideo}
+                    title={activeVideo.name}
+                    hasNext={videos.length > 1}
+                    onNext={playNextVideo}
+                    theater={theaterMode}
+                    onToggleTheater={() => setTheaterMode((t) => !t)}
+                    pauseSignal={videoPauseSignal}
                   />
                 </div>
                 <h1 className="watch-title">{activeVideo.name}</h1>
@@ -366,7 +360,6 @@ export default function App() {
             </div>
           )
         ) : (
-          /* ================= MUSIC MODE (SPOTIFY + YT DARK UI) ================= */
           <div className="music-layout">
             <aside className="music-sidebar">
               <div className="sidebar-section">
@@ -484,7 +477,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Hidden Audio Element + Persistent Spotify-Style Bottom Player */}
       <audio
         ref={audioRef}
         onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime || 0)}

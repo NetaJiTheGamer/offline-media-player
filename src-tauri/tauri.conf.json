@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Offline Media Hub",
+        "title": "Igneel Video Player",
         "width": 1280,
         "height": 800,
         "minWidth": 900,
