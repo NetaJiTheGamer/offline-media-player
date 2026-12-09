@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   Play,
   Pause,
@@ -19,8 +20,13 @@ import {
   Folder,
   ListMusic,
   Trash2,
+  Upload,
 } from "lucide-react";
-import IgneelVideoPlayer from "./IgneelVideoPlayer";
+import IgneelVideoPlayer, {
+  ChapterInfo,
+  AudioTrack,
+  SubtitleTrack,
+} from "./IgneelVideoPlayer";
 import "./App.css";
 
 interface MediaFile {
@@ -30,6 +36,14 @@ interface MediaFile {
   ext: string;
   kind: "video" | "audio";
   size_mb: number;
+}
+
+interface VideoMetadata {
+  duration: number;
+  video_codec: string;
+  chapters: ChapterInfo[];
+  audio_tracks: AudioTrack[];
+  subtitles: SubtitleTrack[];
 }
 
 type Mode = "video" | "music";
@@ -58,11 +72,25 @@ export default function App() {
     }
   });
   const [files, setFiles] = useState<MediaFile[]>([]);
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
   // Video state
   const [activeVideo, setActiveVideo] = useState<MediaFile | null>(null);
+  const [playableVideoUrl, setPlayableVideoUrl] = useState<string>("");
+  const [loadingVideo, setLoadingVideo] = useState(false);
+  const [videoMeta, setVideoMeta] = useState<VideoMetadata>({
+    duration: 0,
+    video_codec: "",
+    chapters: [],
+    audio_tracks: [],
+    subtitles: [],
+  });
+  const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [activeSubUrl, setActiveSubUrl] = useState<string | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
   const [videoPauseSignal, setVideoPauseSignal] = useState(0);
 
@@ -78,6 +106,7 @@ export default function App() {
   const [repeat, setRepeat] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Scan saved folders
   useEffect(() => {
     localStorage.setItem("media_folders", JSON.stringify(folders));
     if (folders.length === 0) {
@@ -95,6 +124,53 @@ export default function App() {
     localStorage.setItem("liked_songs", JSON.stringify(likedPaths));
   }, [likedPaths]);
 
+  // Native Tauri Drag & Drop listener
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type === "over") {
+          setIsDragging(true);
+        } else if (event.payload.type === "leave") {
+          setIsDragging(false);
+        } else if (event.payload.type === "drop") {
+          setIsDragging(false);
+          const paths = event.payload.paths;
+          if (!paths || paths.length === 0) return;
+          try {
+            const dropped = await invoke<MediaFile[]>("inspect_dropped_paths", { paths });
+            if (dropped.length === 0) return;
+            setFiles((prev) => {
+              const map = new Map(prev.map((f) => [f.path, f]));
+              dropped.forEach((d) => map.set(d.path, d));
+              return Array.from(map.values());
+            });
+            const firstVideo = dropped.find((d) => d.kind === "video");
+            if (firstVideo) {
+              setMode("video");
+              playVideo(firstVideo);
+            } else {
+              const firstAudio = dropped.find((d) => d.kind === "audio");
+              if (firstAudio) {
+                setMode("music");
+                playTrack(firstAudio);
+              }
+            }
+          } catch (err) {
+            console.error("Drop error:", err);
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const videos = useMemo(() => {
     const q = search.trim().toLowerCase();
     return files.filter(
@@ -103,6 +179,31 @@ export default function App() {
         (!q || f.name.toLowerCase().includes(q) || f.folder.toLowerCase().includes(q))
     );
   }, [files, search]);
+
+  // Generate real video thumbnails in background
+  useEffect(() => {
+    let cancelled = false;
+    const loadThumbs = async () => {
+      for (const v of videos) {
+        if (cancelled || thumbnails[v.path]) continue;
+        try {
+          const thumbPath = await invoke<string>("generate_thumbnail", {
+            path: v.path,
+            timestamp: 5.0,
+          });
+          if (!cancelled) {
+            setThumbnails((prev) => ({ ...prev, [v.path]: convertFileSrc(thumbPath) }));
+          }
+        } catch {
+          // Skip if thumbnail fails
+        }
+      }
+    };
+    loadThumbs();
+    return () => {
+      cancelled = true;
+    };
+  }, [videos]);
 
   const allSongs = useMemo(() => files.filter((f) => f.kind === "audio"), [files]);
 
@@ -134,6 +235,7 @@ export default function App() {
 
   const handleClearFolders = () => {
     setFolders([]);
+    setFiles([]);
     setActiveVideo(null);
     setActiveTrack(null);
     setIsPlaying(false);
@@ -145,12 +247,58 @@ export default function App() {
     );
   };
 
-  const playVideo = (v: MediaFile) => {
+  // Load video + probe chapters/audio/subtitles + prepare playable stream
+  const playVideo = async (v: MediaFile, audioIndex = 0) => {
     if (audioRef.current) {
       audioRef.current.pause();
       setIsPlaying(false);
     }
     setActiveVideo(v);
+    setLoadingVideo(true);
+    setSelectedAudioIndex(audioIndex);
+    setActiveSubId(null);
+    setActiveSubUrl(null);
+
+    try {
+      const meta = await invoke<VideoMetadata>("probe_video", { path: v.path });
+      setVideoMeta(meta);
+
+      const readyPath = await invoke<string>("prepare_video", {
+        path: v.path,
+        videoCodec: meta.video_codec,
+        audioIndex,
+      });
+      setPlayableVideoUrl(convertFileSrc(readyPath));
+    } catch {
+      setPlayableVideoUrl(convertFileSrc(v.path));
+    } finally {
+      setLoadingVideo(false);
+    }
+  };
+
+  const handleSelectAudioTrack = (index: number) => {
+    if (!activeVideo) return;
+    playVideo(activeVideo, index);
+  };
+
+  const handleSelectSubtitle = async (sub: SubtitleTrack | null) => {
+    if (!sub || !activeVideo) {
+      setActiveSubId(null);
+      setActiveSubUrl(null);
+      return;
+    }
+    try {
+      const vttPath = await invoke<string>("extract_subtitle", {
+        videoPath: activeVideo.path,
+        source: sub.source,
+        streamIndex: sub.stream_index ?? null,
+        filePath: sub.file_path ?? null,
+      });
+      setActiveSubId(sub.id);
+      setActiveSubUrl(convertFileSrc(vttPath));
+    } catch (err) {
+      console.error("Subtitle load error:", err);
+    }
   };
 
   const playTrack = (track: MediaFile) => {
@@ -217,6 +365,17 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {/* Drag & Drop Overlay */}
+      {isDragging && (
+        <div className="drop-overlay">
+          <div className="drop-box">
+            <Upload size={48} />
+            <h2>Drop Video or Audio Files Here</h2>
+            <p>Supports MKV, MP4, AVI, MOV, HEVC, WebM, MP3, FLAC & more</p>
+          </div>
+        </div>
+      )}
+
       <header className="topbar">
         <div className="brand" onClick={() => setActiveVideo(null)}>
           <div className={`brand-dot ${mode}`}>
@@ -253,10 +412,10 @@ export default function App() {
           <button className="add-btn" onClick={handleAddFolder}>
             <FolderPlus size={16} /> Add Folder
           </button>
-          {folders.length > 0 && (
+          {(folders.length > 0 || files.length > 0) && (
             <button
               className="icon-btn"
-              title="Clear all folders"
+              title="Clear library"
               onClick={handleClearFolders}
             >
               <Trash2 size={16} />
@@ -266,11 +425,11 @@ export default function App() {
       </header>
 
       <main className="main-area">
-        {folders.length === 0 ? (
+        {files.length === 0 && !scanning ? (
           <div className="empty-state">
             <FolderPlus size={56} className="empty-icon" />
             <h2>Your Offline Media Library is Empty</h2>
-            <p>Select your local Videos or Music folder to load your library instantly.</p>
+            <p>Drag & drop any video/audio file here, or select a folder.</p>
             <button className="primary-cta" onClick={handleAddFolder}>
               <FolderPlus size={18} /> Select Folder
             </button>
@@ -288,13 +447,22 @@ export default function App() {
                 </button>
                 <div className="video-stage">
                   <IgneelVideoPlayer
-                    src={convertFileSrc(activeVideo.path)}
+                    src={playableVideoUrl}
                     title={activeVideo.name}
+                    loadingVideo={loadingVideo}
                     hasNext={videos.length > 1}
                     onNext={playNextVideo}
                     theater={theaterMode}
                     onToggleTheater={() => setTheaterMode((t) => !t)}
                     pauseSignal={videoPauseSignal}
+                    chapters={videoMeta.chapters}
+                    audioTracks={videoMeta.audio_tracks}
+                    selectedAudioIndex={selectedAudioIndex}
+                    onSelectAudioTrack={handleSelectAudioTrack}
+                    subtitles={videoMeta.subtitles}
+                    activeSubId={activeSubId}
+                    activeSubUrl={activeSubUrl}
+                    onSelectSubtitle={handleSelectSubtitle}
                   />
                 </div>
                 <h1 className="watch-title">{activeVideo.name}</h1>
@@ -302,6 +470,8 @@ export default function App() {
                   <span className="channel-badge">{activeVideo.folder}</span>
                   <span>
                     {activeVideo.ext} • {activeVideo.size_mb} MB
+                    {videoMeta.subtitles.length > 0 && ` • ${videoMeta.subtitles.length} Subtitles`}
+                    {videoMeta.audio_tracks.length > 1 && ` • ${videoMeta.audio_tracks.length} Audio Tracks`}
                   </span>
                 </div>
               </div>
@@ -316,7 +486,13 @@ export default function App() {
                       onClick={() => playVideo(v)}
                     >
                       <div className="up-next-thumb">
-                        <video src={convertFileSrc(v.path)} preload="metadata" muted />
+                        {thumbnails[v.path] ? (
+                          <img src={thumbnails[v.path]} alt={v.name} />
+                        ) : (
+                          <div className="thumb-placeholder">
+                            <Film size={20} />
+                          </div>
+                        )}
                         <span className="ext-tag">{v.ext}</span>
                       </div>
                       <div className="up-next-info">
@@ -335,14 +511,20 @@ export default function App() {
               {videos.length === 0 ? (
                 <div className="empty-state">
                   <Film size={44} className="empty-icon" />
-                  <p>No video files found in your selected folders.</p>
+                  <p>No video files found. Drag & drop a video or add a folder.</p>
                 </div>
               ) : (
                 <div className="yt-grid">
                   {videos.map((v) => (
                     <div key={v.path} className="yt-card" onClick={() => playVideo(v)}>
                       <div className="yt-thumb">
-                        <video src={convertFileSrc(v.path)} preload="metadata" muted />
+                        {thumbnails[v.path] ? (
+                          <img src={thumbnails[v.path]} alt={v.name} />
+                        ) : (
+                          <div className="thumb-placeholder">
+                            <Film size={32} />
+                          </div>
+                        )}
                         <span className="ext-tag">{v.ext}</span>
                       </div>
                       <div className="yt-card-body">
