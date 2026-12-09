@@ -48,6 +48,102 @@ interface VideoMetadata {
 
 type Mode = "video" | "music";
 
+const IS_BROWSER_PREVIEW =
+  typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__;
+
+const MOCK_FILES: MediaFile[] = [
+  {
+    path: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+    name: "Big Buck Bunny - 4K HDR Demo",
+    folder: "Movies",
+    ext: "MKV",
+    kind: "video",
+    size_mb: 158.4,
+  },
+  {
+    path: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+    name: "Elephants Dream - Director Cut",
+    folder: "Animations",
+    ext: "MP4",
+    kind: "video",
+    size_mb: 112.0,
+  },
+  {
+    path: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+    name: "Sintel - Short Film",
+    folder: "Movies",
+    ext: "MKV",
+    kind: "video",
+    size_mb: 240.5,
+  },
+  {
+    path: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
+    name: "Midnight Horizon (Future Bass Mix)",
+    folder: "Electronic",
+    ext: "FLAC",
+    kind: "audio",
+    size_mb: 34.2,
+  },
+  {
+    path: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3",
+    name: "Neon Drift - Instrumental",
+    folder: "Electronic",
+    ext: "MP3",
+    kind: "audio",
+    size_mb: 9.8,
+  },
+  {
+    path: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3",
+    name: "Late Night Focus",
+    folder: "Lo-Fi",
+    ext: "WAV",
+    kind: "audio",
+    size_mb: 42.1,
+  },
+];
+
+const MOCK_THUMBS: Record<string, string> = {
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4":
+    "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg?x11217",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4":
+    "https://upload.wikimedia.org/wikipedia/commons/e/e8/Elephants_Dream_s5_both.jpg",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4":
+    "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg",
+};
+
+const MOCK_META: VideoMetadata = {
+  duration: 596,
+  video_codec: "h264",
+  chapters: [
+    { id: 0, title: "Intro & Forest Morning", start: 0, end: 120, thumb: null },
+    { id: 1, title: "The Three Rodents", start: 120, end: 290, thumb: null },
+    { id: 2, title: "Setting the Traps", start: 290, end: 460, thumb: null },
+    { id: 3, title: "Final Showdown", start: 460, end: 596, thumb: null },
+  ],
+  audio_tracks: [
+    { index: 0, stream_index: 1, language: "ENG", title: "English 5.1", codec: "aac" },
+    { index: 1, stream_index: 2, language: "JPN", title: "Japanese Stereo", codec: "aac" },
+  ],
+  subtitles: [
+    {
+      id: "mock_en",
+      label: "English (Embedded)",
+      language: "ENG",
+      source: "embedded",
+      stream_index: 3,
+      file_path: null,
+    },
+    {
+      id: "mock_hi",
+      label: "Hindi (External .srt)",
+      language: "HIN",
+      source: "external",
+      stream_index: null,
+      file_path: null,
+    },
+  ],
+};
+
 function formatTime(sec: number): string {
   if (!isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -71,8 +167,12 @@ export default function App() {
       return [];
     }
   });
-  const [files, setFiles] = useState<MediaFile[]>([]);
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [files, setFiles] = useState<MediaFile[]>(() =>
+    IS_BROWSER_PREVIEW ? MOCK_FILES : []
+  );
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>(() =>
+    IS_BROWSER_PREVIEW ? MOCK_THUMBS : {}
+  );
   const [search, setSearch] = useState("");
   const [scanning, setScanning] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -106,8 +206,8 @@ export default function App() {
   const [repeat, setRepeat] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Scan saved folders
   useEffect(() => {
+    if (IS_BROWSER_PREVIEW) return;
     localStorage.setItem("media_folders", JSON.stringify(folders));
     if (folders.length === 0) {
       setFiles([]);
@@ -124,8 +224,8 @@ export default function App() {
     localStorage.setItem("liked_songs", JSON.stringify(likedPaths));
   }, [likedPaths]);
 
-  // Native Tauri Drag & Drop listener
   useEffect(() => {
+    if (IS_BROWSER_PREVIEW) return;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent(async (event) => {
@@ -180,8 +280,8 @@ export default function App() {
     );
   }, [files, search]);
 
-  // Generate real video thumbnails in background
   useEffect(() => {
+    if (IS_BROWSER_PREVIEW) return;
     let cancelled = false;
     const loadThumbs = async () => {
       for (const v of videos) {
@@ -227,6 +327,10 @@ export default function App() {
   }, [allSongs, musicFilter, likedPaths, search]);
 
   const handleAddFolder = async () => {
+    if (IS_BROWSER_PREVIEW) {
+      alert("Browser Preview Mode: Sample media is already loaded. Folder picker works in the Windows .exe.");
+      return;
+    }
     const selected = await open({ directory: true, multiple: true });
     if (!selected) return;
     const incoming = Array.isArray(selected) ? selected : [selected];
@@ -235,7 +339,7 @@ export default function App() {
 
   const handleClearFolders = () => {
     setFolders([]);
-    setFiles([]);
+    setFiles(IS_BROWSER_PREVIEW ? MOCK_FILES : []);
     setActiveVideo(null);
     setActiveTrack(null);
     setIsPlaying(false);
@@ -247,18 +351,47 @@ export default function App() {
     );
   };
 
-  // Load video + probe chapters/audio/subtitles + prepare playable stream
+  const loadSubtitleTrack = async (videoPath: string, sub: SubtitleTrack | null) => {
+    if (!sub) {
+      setActiveSubId(null);
+      setActiveSubUrl(null);
+      return;
+    }
+    if (IS_BROWSER_PREVIEW) {
+      setActiveSubId(sub.id);
+      return;
+    }
+    try {
+      const vttPath = await invoke<string>("extract_subtitle", {
+        videoPath,
+        source: sub.source,
+        streamIndex: sub.stream_index ?? null,
+        filePath: sub.file_path ?? null,
+      });
+      setActiveSubId(sub.id);
+      setActiveSubUrl(convertFileSrc(vttPath));
+    } catch (err) {
+      console.error("Subtitle load error:", err);
+    }
+  };
+
   const playVideo = async (v: MediaFile, audioIndex = 0) => {
     if (audioRef.current) {
       audioRef.current.pause();
       setIsPlaying(false);
     }
     setActiveVideo(v);
-    setLoadingVideo(true);
     setSelectedAudioIndex(audioIndex);
     setActiveSubId(null);
     setActiveSubUrl(null);
 
+    if (IS_BROWSER_PREVIEW) {
+      setVideoMeta(MOCK_META);
+      setPlayableVideoUrl(v.path);
+      return;
+    }
+
+    setLoadingVideo(true);
     try {
       const meta = await invoke<VideoMetadata>("probe_video", { path: v.path });
       setVideoMeta(meta);
@@ -269,6 +402,11 @@ export default function App() {
         audioIndex,
       });
       setPlayableVideoUrl(convertFileSrc(readyPath));
+
+      // Automatically load the first subtitle if available
+      if (meta.subtitles.length > 0) {
+        loadSubtitleTrack(v.path, meta.subtitles[0]);
+      }
     } catch {
       setPlayableVideoUrl(convertFileSrc(v.path));
     } finally {
@@ -281,24 +419,38 @@ export default function App() {
     playVideo(activeVideo, index);
   };
 
-  const handleSelectSubtitle = async (sub: SubtitleTrack | null) => {
-    if (!sub || !activeVideo) {
-      setActiveSubId(null);
-      setActiveSubUrl(null);
+  const handleSelectSubtitle = (sub: SubtitleTrack | null) => {
+    if (!activeVideo) return;
+    loadSubtitleTrack(activeVideo.path, sub);
+  };
+
+  const handleLoadExternalSubtitle = async () => {
+    if (!activeVideo) return;
+    if (IS_BROWSER_PREVIEW) {
+      alert("Browser Preview Mode: Manual .srt/.vtt picker works in the Windows .exe.");
       return;
     }
-    try {
-      const vttPath = await invoke<string>("extract_subtitle", {
-        videoPath: activeVideo.path,
-        source: sub.source,
-        streamIndex: sub.stream_index ?? null,
-        filePath: sub.file_path ?? null,
-      });
-      setActiveSubId(sub.id);
-      setActiveSubUrl(convertFileSrc(vttPath));
-    } catch (err) {
-      console.error("Subtitle load error:", err);
-    }
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Subtitles", extensions: ["srt", "vtt"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+
+    const fileName = selected.split(/[\\/]/).pop() || "Custom Subtitle";
+    const newSub: SubtitleTrack = {
+      id: `manual_${Date.now()}`,
+      label: `Loaded: ${fileName}`,
+      language: "EXT",
+      source: "external",
+      stream_index: null,
+      file_path: selected,
+    };
+
+    setVideoMeta((prev) => ({
+      ...prev,
+      subtitles: [...prev.subtitles, newSub],
+    }));
+    loadSubtitleTrack(activeVideo.path, newSub);
   };
 
   const playTrack = (track: MediaFile) => {
@@ -310,7 +462,9 @@ export default function App() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
-    audio.src = convertFileSrc(activeTrack.path);
+    audio.src = IS_BROWSER_PREVIEW
+      ? activeTrack.path
+      : convertFileSrc(activeTrack.path);
     audio.volume = muted ? 0 : volume;
     audio.play().catch(() => setIsPlaying(false));
   }, [activeTrack]);
@@ -365,7 +519,6 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Drag & Drop Overlay */}
       {isDragging && (
         <div className="drop-overlay">
           <div className="drop-box">
@@ -463,6 +616,7 @@ export default function App() {
                     activeSubId={activeSubId}
                     activeSubUrl={activeSubUrl}
                     onSelectSubtitle={handleSelectSubtitle}
+                    onLoadExternalSubtitle={handleLoadExternalSubtitle}
                   />
                 </div>
                 <h1 className="watch-title">{activeVideo.name}</h1>

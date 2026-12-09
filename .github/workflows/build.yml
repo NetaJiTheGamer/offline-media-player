@@ -37,6 +37,12 @@ jobs:
       - name: Build Tauri Windows App
         run: npm run tauri build
 
+      - name: Copy FFmpeg beside Portable EXE
+        shell: pwsh
+        run: |
+          Copy-Item "src-tauri/resources/ffmpeg.exe" "src-tauri/target/release/ffmpeg.exe"
+          Copy-Item "src-tauri/resources/ffprobe.exe" "src-tauri/target/release/ffprobe.exe"
+
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:

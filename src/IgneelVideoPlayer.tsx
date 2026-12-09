@@ -18,6 +18,11 @@ import {
   Subtitles,
   ListVideo,
   AudioLines,
+  Gauge,
+  ChevronRight,
+  ChevronLeft,
+  FolderOpen,
+  Repeat,
 } from "lucide-react";
 
 export interface ChapterInfo {
@@ -62,7 +67,10 @@ interface IgneelVideoPlayerProps {
   activeSubId: string | null;
   activeSubUrl: string | null;
   onSelectSubtitle: (sub: SubtitleTrack | null) => void;
+  onLoadExternalSubtitle: () => void;
 }
+
+type SettingsView = "main" | "speed" | "audio" | "subs";
 
 function formatTime(sec: number): string {
   if (!isFinite(sec) || sec < 0) return "0:00";
@@ -92,10 +100,12 @@ export default function IgneelVideoPlayer({
   activeSubId,
   activeSubUrl,
   onSelectSubtitle,
+  onLoadExternalSubtitle,
 }: IgneelVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hideTimer = useRef<number | null>(null);
+  const resumeTimeRef = useRef<number>(0);
 
   const [playing, setPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -108,6 +118,7 @@ export default function IgneelVideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<SettingsView>("main");
   const [subsOpen, setSubsOpen] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState(0);
@@ -129,11 +140,8 @@ export default function IgneelVideoPlayer({
   }, [pauseSignal]);
 
   useEffect(() => {
-    setCurrentTime(0);
-    setDuration(0);
-    setBuffered(0);
-    setPlaying(true);
     setSettingsOpen(false);
+    setSettingsView("main");
     setSubsOpen(false);
   }, [src]);
 
@@ -300,7 +308,15 @@ export default function IgneelVideoPlayer({
     setHoverTime((x / rect.width) * (duration || 0));
   };
 
+  // YouTube's exact playback speeds
   const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+  const currentAudioLabel =
+    audioTracks.find((a) => a.index === selectedAudioIndex)?.title ||
+    (audioTracks.length > 0 ? audioTracks[0].title : "Default");
+
+  const currentSubLabel =
+    subtitles.find((s) => s.id === activeSubId)?.label || "Off";
 
   return (
     <div className="igneel-player-wrapper">
@@ -325,7 +341,11 @@ export default function IgneelVideoPlayer({
             autoPlay
             crossOrigin="anonymous"
             className="ytp-video"
-            onClick={togglePlay}
+            onClick={() => {
+              setSettingsOpen(false);
+              setSubsOpen(false);
+              togglePlay();
+            }}
             onDoubleClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const x = e.clientX - rect.left;
@@ -344,19 +364,22 @@ export default function IgneelVideoPlayer({
               }
             }}
             onLoadedMetadata={() => {
-              if (videoRef.current) setDuration(videoRef.current.duration);
+              const v = videoRef.current;
+              if (!v) return;
+              setDuration(v.duration);
+              v.playbackRate = playbackRate;
+              v.volume = muted ? 0 : volume;
+              if (resumeTimeRef.current > 0 && resumeTimeRef.current < v.duration) {
+                v.currentTime = resumeTimeRef.current;
+                resumeTimeRef.current = 0;
+              }
             }}
             onEnded={() => {
               if (!loop && hasNext) onNext();
             }}
           >
             {activeSubUrl && (
-              <track
-                key={activeSubUrl}
-                kind="subtitles"
-                src={activeSubUrl}
-                default
-              />
+              <track key={activeSubUrl} kind="subtitles" src={activeSubUrl} default />
             )}
           </video>
         )}
@@ -408,7 +431,6 @@ export default function IgneelVideoPlayer({
             <div className="ytp-progress-track">
               <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="ytp-progress-played" style={{ width: `${progressPct}%` }} />
-              {/* Chapter Divider Ticks */}
               {duration > 0 &&
                 chapters.slice(1).map((c) => (
                   <div
@@ -475,57 +497,75 @@ export default function IgneelVideoPlayer({
             </div>
 
             <div className="ytp-pill-group">
-              {/* Subtitles Button (only shown if subtitles exist) */}
-              {subtitles.length > 0 && (
-                <div className="ytp-settings-anchor">
-                  <button
-                    className={`ytp-btn ${activeSubId ? "active-icon" : ""}`}
-                    onClick={() => {
-                      setSubsOpen((o) => !o);
-                      setSettingsOpen(false);
-                    }}
-                    title="Subtitles / CC"
-                  >
-                    <Subtitles size={19} />
-                  </button>
+              {/* Always-Visible Subtitles (CC) Button */}
+              <div className="ytp-settings-anchor">
+                <button
+                  className={`ytp-btn ${activeSubId ? "active-icon" : ""}`}
+                  onClick={() => {
+                    setSubsOpen((o) => !o);
+                    setSettingsOpen(false);
+                  }}
+                  title="Subtitles / CC"
+                >
+                  <Subtitles size={19} />
+                </button>
 
-                  {subsOpen && (
-                    <div className="ytp-settings-menu">
-                      <div className="ytp-menu-header">Subtitles</div>
+                {subsOpen && (
+                  <div className="ytp-settings-menu">
+                    <div className="ytp-menu-title-row">
+                      <span>Subtitles / CC</span>
+                    </div>
+                    <button
+                      className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
+                      onClick={() => {
+                        onSelectSubtitle(null);
+                        setSubsOpen(false);
+                      }}
+                    >
+                      <span className="ytp-check-slot">
+                        {activeSubId === null && <Check size={14} />}
+                      </span>
+                      <span>Off</span>
+                    </button>
+
+                    {subtitles.map((sub) => (
                       <button
-                        className={`ytp-list-item ${activeSubId === null ? "active" : ""}`}
+                        key={sub.id}
+                        className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
                         onClick={() => {
-                          onSelectSubtitle(null);
+                          onSelectSubtitle(sub);
                           setSubsOpen(false);
                         }}
                       >
-                        {activeSubId === null && <Check size={13} />}
-                        <span>Off</span>
+                        <span className="ytp-check-slot">
+                          {activeSubId === sub.id && <Check size={14} />}
+                        </span>
+                        <span className="ytp-option-label">{sub.label}</span>
                       </button>
-                      {subtitles.map((sub) => (
-                        <button
-                          key={sub.id}
-                          className={`ytp-list-item ${activeSubId === sub.id ? "active" : ""}`}
-                          onClick={() => {
-                            onSelectSubtitle(sub);
-                            setSubsOpen(false);
-                          }}
-                        >
-                          {activeSubId === sub.id && <Check size={13} />}
-                          <span>{sub.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                    ))}
 
-              {/* Settings Menu (Speed, Loop, Audio Tracks) */}
+                    <div className="ytp-menu-divider" />
+                    <button
+                      className="ytp-load-sub-btn"
+                      onClick={() => {
+                        setSubsOpen(false);
+                        onLoadExternalSubtitle();
+                      }}
+                    >
+                      <FolderOpen size={14} />
+                      <span>Load .srt / .vtt file...</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* YouTube-Style Drill-Down Settings Menu */}
               <div className="ytp-settings-anchor">
                 <button
                   className={`ytp-btn ytp-gear ${settingsOpen ? "open" : ""}`}
                   onClick={() => {
                     setSettingsOpen((o) => !o);
+                    setSettingsView("main");
                     setSubsOpen(false);
                   }}
                   title="Settings"
@@ -535,52 +575,181 @@ export default function IgneelVideoPlayer({
 
                 {settingsOpen && (
                   <div className="ytp-settings-menu">
-                    <div className="ytp-menu-header">Playback Speed</div>
-                    <div className="ytp-speed-grid">
-                      {speeds.map((s) => (
-                        <button
-                          key={s}
-                          className={`ytp-speed-item ${playbackRate === s ? "active" : ""}`}
-                          onClick={() => {
-                            setPlaybackRate(s);
-                            setSettingsOpen(false);
-                          }}
-                        >
-                          {playbackRate === s && <Check size={13} />}
-                          {s === 1 ? "Normal" : `${s}x`}
-                        </button>
-                      ))}
-                    </div>
-
-                    {audioTracks.length > 1 && (
+                    {settingsView === "main" && (
                       <>
+                        <button
+                          className="ytp-menu-nav-row"
+                          onClick={() => setSettingsView("speed")}
+                        >
+                          <span className="ytp-nav-left">
+                            <Gauge size={16} /> Playback speed
+                          </span>
+                          <span className="ytp-nav-right">
+                            {playbackRate === 1 ? "Normal" : `${playbackRate}x`}
+                            <ChevronRight size={15} />
+                          </span>
+                        </button>
+
+                        <button
+                          className="ytp-menu-nav-row"
+                          onClick={() => setSettingsView("audio")}
+                        >
+                          <span className="ytp-nav-left">
+                            <AudioLines size={16} /> Audio track
+                          </span>
+                          <span className="ytp-nav-right">
+                            <span className="ytp-nav-value">{currentAudioLabel}</span>
+                            <ChevronRight size={15} />
+                          </span>
+                        </button>
+
+                        <button
+                          className="ytp-menu-nav-row"
+                          onClick={() => setSettingsView("subs")}
+                        >
+                          <span className="ytp-nav-left">
+                            <Subtitles size={16} /> Subtitles/CC
+                          </span>
+                          <span className="ytp-nav-right">
+                            <span className="ytp-nav-value">{currentSubLabel}</span>
+                            <ChevronRight size={15} />
+                          </span>
+                        </button>
+
                         <div className="ytp-menu-divider" />
-                        <div className="ytp-menu-header">
-                          <AudioLines size={12} /> Audio Track
-                        </div>
-                        {audioTracks.map((track) => (
-                          <button
-                            key={track.stream_index}
-                            className={`ytp-list-item ${selectedAudioIndex === track.index ? "active" : ""}`}
-                            onClick={() => {
-                              onSelectAudioTrack(track.index);
-                              setSettingsOpen(false);
-                            }}
-                          >
-                            {selectedAudioIndex === track.index && <Check size={13} />}
-                            <span>
-                              {track.title} ({track.language})
-                            </span>
-                          </button>
-                        ))}
+
+                        <button
+                          className="ytp-menu-toggle"
+                          onClick={() => setLoop((l) => !l)}
+                        >
+                          <span className="ytp-nav-left">
+                            <Repeat size={16} /> Loop video
+                          </span>
+                          <span className={`ytp-switch ${loop ? "on" : ""}`} />
+                        </button>
                       </>
                     )}
 
-                    <div className="ytp-menu-divider" />
-                    <button className="ytp-menu-toggle" onClick={() => setLoop((l) => !l)}>
-                      <span>Loop Video</span>
-                      <span className={`ytp-switch ${loop ? "on" : ""}`} />
-                    </button>
+                    {settingsView === "speed" && (
+                      <>
+                        <button
+                          className="ytp-submenu-back"
+                          onClick={() => setSettingsView("main")}
+                        >
+                          <ChevronLeft size={16} /> Playback speed
+                        </button>
+                        <div className="ytp-menu-divider" />
+                        <div className="ytp-submenu-list">
+                          {speeds.map((s) => (
+                            <button
+                              key={s}
+                              className={`ytp-option-row ${playbackRate === s ? "active" : ""}`}
+                              onClick={() => {
+                                setPlaybackRate(s);
+                                setSettingsOpen(false);
+                              }}
+                            >
+                              <span className="ytp-check-slot">
+                                {playbackRate === s && <Check size={14} />}
+                              </span>
+                              <span>{s === 1 ? "Normal" : `${s}`}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    {settingsView === "audio" && (
+                      <>
+                        <button
+                          className="ytp-submenu-back"
+                          onClick={() => setSettingsView("main")}
+                        >
+                          <ChevronLeft size={16} /> Audio track
+                        </button>
+                        <div className="ytp-menu-divider" />
+                        <div className="ytp-submenu-list">
+                          {audioTracks.length === 0 ? (
+                            <div className="ytp-empty-menu">Default Audio</div>
+                          ) : (
+                            audioTracks.map((track) => (
+                              <button
+                                key={track.stream_index}
+                                className={`ytp-option-row ${
+                                  selectedAudioIndex === track.index ? "active" : ""
+                                }`}
+                                onClick={() => {
+                                  if (videoRef.current) {
+                                    resumeTimeRef.current = videoRef.current.currentTime;
+                                  }
+                                  onSelectAudioTrack(track.index);
+                                  setSettingsOpen(false);
+                                }}
+                              >
+                                <span className="ytp-check-slot">
+                                  {selectedAudioIndex === track.index && <Check size={14} />}
+                                </span>
+                                <span className="ytp-option-label">
+                                  {track.title} ({track.language})
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    {settingsView === "subs" && (
+                      <>
+                        <button
+                          className="ytp-submenu-back"
+                          onClick={() => setSettingsView("main")}
+                        >
+                          <ChevronLeft size={16} /> Subtitles/CC
+                        </button>
+                        <div className="ytp-menu-divider" />
+                        <div className="ytp-submenu-list">
+                          <button
+                            className={`ytp-option-row ${activeSubId === null ? "active" : ""}`}
+                            onClick={() => {
+                              onSelectSubtitle(null);
+                              setSettingsOpen(false);
+                            }}
+                          >
+                            <span className="ytp-check-slot">
+                              {activeSubId === null && <Check size={14} />}
+                            </span>
+                            <span>Off</span>
+                          </button>
+                          {subtitles.map((sub) => (
+                            <button
+                              key={sub.id}
+                              className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`}
+                              onClick={() => {
+                                onSelectSubtitle(sub);
+                                setSettingsOpen(false);
+                              }}
+                            >
+                              <span className="ytp-check-slot">
+                                {activeSubId === sub.id && <Check size={14} />}
+                              </span>
+                              <span className="ytp-option-label">{sub.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="ytp-menu-divider" />
+                        <button
+                          className="ytp-load-sub-btn"
+                          onClick={() => {
+                            setSettingsOpen(false);
+                            onLoadExternalSubtitle();
+                          }}
+                        >
+                          <FolderOpen size={14} />
+                          <span>Load .srt / .vtt file...</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -609,7 +778,7 @@ export default function IgneelVideoPlayer({
         </div>
       </div>
 
-      {/* Chapters Strip Below Video (only shown if chapters exist) */}
+      {/* Chapters Strip Below Video */}
       {chapters.length > 0 && (
         <div className="chapters-section">
           <div className="chapters-header">

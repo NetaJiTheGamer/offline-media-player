@@ -28,6 +28,22 @@ fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
     } else {
         name.to_string()
     };
+
+    // 1. Check right next to the portable .exe
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let beside_exe = exe_dir.join(&exe_name);
+            if beside_exe.exists() {
+                return beside_exe;
+            }
+            let beside_res = exe_dir.join("resources").join(&exe_name);
+            if beside_res.exists() {
+                return beside_res;
+            }
+        }
+    }
+
+    // 2. Check Tauri bundled resource directory (for installed version)
     if let Ok(res_dir) = app.path().resource_dir() {
         let candidate = res_dir.join("resources").join(&exe_name);
         if candidate.exists() {
@@ -38,6 +54,8 @@ fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
             return direct;
         }
     }
+
+    // 3. Fallback to system PATH
     PathBuf::from(exe_name)
 }
 
@@ -90,7 +108,7 @@ struct SubtitleTrack {
     id: String,
     label: String,
     language: String,
-    source: String, // "embedded" or "external"
+    source: String,
     stream_index: Option<usize>,
     file_path: Option<String>,
 }
@@ -252,7 +270,6 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                 duration = d;
             }
 
-            // Parse Streams (video codec, audio tracks, embedded subtitles)
             if let Some(streams) = json["streams"].as_array() {
                 let mut audio_idx = 0usize;
                 let mut sub_idx = 0usize;
@@ -263,7 +280,7 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                     let codec = s["codec_name"].as_str().unwrap_or("unknown").to_string();
                     let lang = s["tags"]["language"]
                         .as_str()
-                        .unwrap_or("und")
+                        .unwrap_or("UND")
                         .to_uppercase();
                     let title = s["tags"]["title"].as_str().unwrap_or("").to_string();
 
@@ -283,14 +300,13 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                         });
                         audio_idx += 1;
                     } else if codec_type == "subtitle" {
-                        // Skip bitmap-only subtitle codecs that cannot be converted to WebVTT
                         if !["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"]
                             .contains(&codec.as_str())
                         {
                             let label = if !title.is_empty() {
                                 format!("{} ({})", title, lang)
                             } else {
-                                format!("Embedded {} #{}", lang, sub_idx + 1)
+                                format!("{} Subtitle #{}", lang, sub_idx + 1)
                             };
                             subtitles.push(SubtitleTrack {
                                 id: format!("emb_{}", stream_index),
@@ -306,7 +322,6 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                 }
             }
 
-            // Parse Chapters
             if let Some(chaps) = json["chapters"].as_array() {
                 for (i, c) in chaps.iter().enumerate() {
                     let start = c["start_time"]
@@ -337,7 +352,10 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
 
     // Scan for external .srt / .vtt subtitles in the same folder
     let vid_path = Path::new(&path);
-    if let (Some(parent), Some(stem)) = (vid_path.parent(), vid_path.file_stem().and_then(|s| s.to_str())) {
+    if let (Some(parent), Some(stem)) = (
+        vid_path.parent(),
+        vid_path.file_stem().and_then(|s| s.to_str()),
+    ) {
         let stem_lower = stem.to_lowercase();
         if let Ok(entries) = fs::read_dir(parent) {
             for entry in entries.filter_map(|e| e.ok()) {
@@ -419,7 +437,16 @@ fn extract_subtitle(
 
     let output = run_hidden_command(
         &ffmpeg,
-        &["-y", "-i", &video_path, "-map", &map_arg, "-f", "webvtt", &out_str],
+        &[
+            "-y",
+            "-i",
+            &video_path,
+            "-map",
+            &map_arg,
+            "-f",
+            "webvtt",
+            &out_str,
+        ],
     )?;
 
     if output.status.success() && out_path.exists() {
@@ -443,7 +470,10 @@ fn prepare_video(
         .to_lowercase();
 
     let natively_supported = (ext == "mp4" || ext == "webm" || ext == "m4v")
-        && (video_codec.is_empty() || video_codec == "h264" || video_codec == "vp8" || video_codec == "vp9")
+        && (video_codec.is_empty()
+            || video_codec == "h264"
+            || video_codec == "vp8"
+            || video_codec == "vp9")
         && audio_index.unwrap_or(0) == 0;
 
     if natively_supported {
@@ -463,7 +493,6 @@ fn prepare_video(
     let out_str = out_path.to_string_lossy().to_string();
     let audio_map = format!("0:a:{}?", a_idx);
 
-    // Fast copy if H.264, otherwise fast ultrafast H.264 transcode for MKV/AVI/HEVC/FLV/etc.
     let v_codec = if video_codec == "h264" { "copy" } else { "libx264" };
 
     let mut args = vec![
@@ -494,7 +523,6 @@ fn prepare_video(
     if output.status.success() && out_path.exists() {
         Ok(out_str)
     } else {
-        // Fallback to original path if ffmpeg isn't available
         Ok(path)
     }
 }
