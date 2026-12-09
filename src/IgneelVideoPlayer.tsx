@@ -56,6 +56,7 @@ interface IgneelVideoPlayerProps {
   loadingVideo: boolean;
   hasNext: boolean;
   onNext: () => void;
+  onPlaybackError: () => void;
   theater: boolean;
   onToggleTheater: () => void;
   pauseSignal: number;
@@ -68,6 +69,10 @@ interface IgneelVideoPlayerProps {
   activeSubUrl: string | null;
   onSelectSubtitle: (sub: SubtitleTrack | null) => void;
   onLoadExternalSubtitle: () => void;
+  autoPlayNext: boolean;
+  showChapters: boolean;
+  defaultSpeed: number;
+  seekStep: number;
 }
 
 type SettingsView = "main" | "speed" | "audio" | "subs";
@@ -89,6 +94,7 @@ export default function IgneelVideoPlayer({
   loadingVideo,
   hasNext,
   onNext,
+  onPlaybackError,
   theater,
   onToggleTheater,
   pauseSignal,
@@ -101,11 +107,18 @@ export default function IgneelVideoPlayer({
   activeSubUrl,
   onSelectSubtitle,
   onLoadExternalSubtitle,
+  autoPlayNext,
+  showChapters,
+  defaultSpeed,
+  seekStep,
 }: IgneelVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hideTimer = useRef<number | null>(null);
   const resumeTimeRef = useRef<number>(0);
+  const lastPreviewSeekRef = useRef<number>(0);
 
   const [playing, setPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -113,7 +126,7 @@ export default function IgneelVideoPlayer({
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(0.9);
   const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [playbackRate, setPlaybackRate] = useState(defaultSpeed);
   const [loop, setLoop] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -122,6 +135,15 @@ export default function IgneelVideoPlayer({
   const [subsOpen, setSubsOpen] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState(0);
+  const [previewReady, setPreviewReady] = useState(false);
+
+  // Timeline seek highlight (shows forward/backward jump directly on timeline)
+  const [seekFlash, setSeekFlash] = useState<{
+    id: number;
+    fromPct: number;
+    toPct: number;
+    delta: number;
+  } | null>(null);
 
   const [bezel, setBezel] = useState<{
     id: number;
@@ -131,6 +153,10 @@ export default function IgneelVideoPlayer({
   const triggerBezel = useCallback((type: "play" | "pause" | "back" | "fwd") => {
     setBezel({ id: Date.now(), type });
   }, []);
+
+  useEffect(() => {
+    setPlaybackRate(defaultSpeed);
+  }, [defaultSpeed]);
 
   useEffect(() => {
     if (pauseSignal > 0 && videoRef.current) {
@@ -143,6 +169,7 @@ export default function IgneelVideoPlayer({
     setSettingsOpen(false);
     setSettingsView("main");
     setSubsOpen(false);
+    setPreviewReady(false);
   }, [src]);
 
   useEffect(() => {
@@ -187,8 +214,17 @@ export default function IgneelVideoPlayer({
   const seekBy = useCallback(
     (delta: number) => {
       const v = videoRef.current;
-      if (!v) return;
-      v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta));
+      if (!v || !v.duration) return;
+      const fromTime = v.currentTime;
+      const toTime = Math.max(0, Math.min(v.duration, fromTime + delta));
+      v.currentTime = toTime;
+      setCurrentTime(toTime);
+      setSeekFlash({
+        id: Date.now(),
+        fromPct: (fromTime / v.duration) * 100,
+        toPct: (toTime / v.duration) * 100,
+        delta,
+      });
       triggerBezel(delta < 0 ? "back" : "fwd");
       wakeControls();
     },
@@ -250,11 +286,11 @@ export default function IgneelVideoPlayer({
           break;
         case "arrowright":
           e.preventDefault();
-          seekBy(5);
+          seekBy(seekStep);
           break;
         case "arrowleft":
           e.preventDefault();
-          seekBy(-5);
+          seekBy(-seekStep);
           break;
         case "l":
           e.preventDefault();
@@ -279,7 +315,7 @@ export default function IgneelVideoPlayer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, toggleFullscreen, onToggleTheater, seekBy, wakeControls]);
+  }, [togglePlay, toggleFullscreen, onToggleTheater, seekBy, wakeControls, seekStep]);
 
   const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0;
   const bufferedPct = duration > 0 ? (buffered / duration) * 100 : 0;
@@ -301,14 +337,40 @@ export default function IgneelVideoPlayer({
     }
   };
 
+  // Throttled live hover frame preview (zero FFmpeg overhead)
   const handleProgressHover = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-    setHoverX(x);
-    setHoverTime((x / rect.width) * (duration || 0));
+    const rawX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const clampedX = Math.max(85, Math.min(rect.width - 85, rawX));
+    const targetTime = (rawX / rect.width) * (duration || 0);
+    setHoverX(clampedX);
+    setHoverTime(targetTime);
+
+    const now = performance.now();
+    if (
+      previewVideoRef.current &&
+      duration > 0 &&
+      now - lastPreviewSeekRef.current > 65
+    ) {
+      lastPreviewSeekRef.current = now;
+      try {
+        previewVideoRef.current.currentTime = targetTime;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
   };
 
-  // YouTube's exact playback speeds
+  const drawPreviewFrame = () => {
+    const pv = previewVideoRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!pv || !canvas || pv.videoWidth === 0) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+    setPreviewReady(true);
+  };
+
   const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
   const currentAudioLabel =
@@ -320,6 +382,19 @@ export default function IgneelVideoPlayer({
 
   return (
     <div className="igneel-player-wrapper">
+      {/* Hidden Lightweight Video for Instant Live Hover Previews */}
+      {!loadingVideo && src && (
+        <video
+          ref={previewVideoRef}
+          src={src}
+          muted
+          preload="metadata"
+          crossOrigin="anonymous"
+          className="ytp-hidden-preview-video"
+          onSeeked={drawPreviewFrame}
+        />
+      )}
+
       <div
         ref={containerRef}
         className={`ytp-container ${showControls || !playing ? "controls-visible" : "controls-hidden"}`}
@@ -331,7 +406,7 @@ export default function IgneelVideoPlayer({
         {loadingVideo ? (
           <div className="ytp-loading-overlay">
             <div className="ytp-spinner" />
-            <span>Preparing video stream...</span>
+            <span>Optimizing video stream...</span>
           </div>
         ) : (
           <video
@@ -339,8 +414,10 @@ export default function IgneelVideoPlayer({
             key={src}
             src={src}
             autoPlay
+            preload="auto"
             crossOrigin="anonymous"
             className="ytp-video"
+            onError={onPlaybackError}
             onClick={() => {
               setSettingsOpen(false);
               setSubsOpen(false);
@@ -349,8 +426,8 @@ export default function IgneelVideoPlayer({
             onDoubleClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const x = e.clientX - rect.left;
-              if (x < rect.width * 0.33) seekBy(-10);
-              else if (x > rect.width * 0.66) seekBy(10);
+              if (x < rect.width * 0.33) seekBy(-seekStep);
+              else if (x > rect.width * 0.66) seekBy(seekStep);
               else toggleFullscreen();
             }}
             onPlay={() => setPlaying(true)}
@@ -375,7 +452,7 @@ export default function IgneelVideoPlayer({
               }
             }}
             onEnded={() => {
-              if (!loop && hasNext) onNext();
+              if (!loop && autoPlayNext && hasNext) onNext();
             }}
           >
             {activeSubUrl && (
@@ -401,13 +478,13 @@ export default function IgneelVideoPlayer({
             {bezel.type === "back" && (
               <div className="ytp-seek-badge">
                 <RotateCcw size={26} />
-                <span>-10s</span>
+                <span>-{seekStep}s</span>
               </div>
             )}
             {bezel.type === "fwd" && (
               <div className="ytp-seek-badge">
                 <RotateCw size={26} />
-                <span>+10s</span>
+                <span>+{seekStep}s</span>
               </div>
             )}
           </div>
@@ -420,17 +497,41 @@ export default function IgneelVideoPlayer({
             onMouseMove={handleProgressHover}
             onMouseLeave={() => setHoverTime(null)}
           >
+            {/* Live Hover Preview Card (YouTube Style) */}
             {hoverTime !== null && (
-              <div className="ytp-hover-time" style={{ left: `${hoverX}px` }}>
+              <div className="ytp-hover-preview" style={{ left: `${hoverX}px` }}>
+                <div className="ytp-preview-frame">
+                  <canvas
+                    ref={previewCanvasRef}
+                    width={160}
+                    height={90}
+                    className={previewReady ? "visible" : "hidden"}
+                  />
+                  {!previewReady && <div className="ytp-preview-skeleton" />}
+                </div>
                 {hoverChapter && (
                   <div className="ytp-hover-chapter">{hoverChapter.title}</div>
                 )}
-                <div>{formatTime(hoverTime)}</div>
+                <div className="ytp-hover-timestamp">{formatTime(hoverTime)}</div>
               </div>
             )}
+
             <div className="ytp-progress-track">
               <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="ytp-progress-played" style={{ width: `${progressPct}%` }} />
+
+              {/* Forward / Backward Timeline Jump Highlight */}
+              {seekFlash && (
+                <div
+                  key={seekFlash.id}
+                  className="ytp-seek-flash"
+                  style={{
+                    left: `${Math.min(seekFlash.fromPct, seekFlash.toPct)}%`,
+                    width: `${Math.max(1.5, Math.abs(seekFlash.toPct - seekFlash.fromPct))}%`,
+                  }}
+                />
+              )}
+
               {duration > 0 &&
                 chapters.slice(1).map((c) => (
                   <div
@@ -451,6 +552,22 @@ export default function IgneelVideoPlayer({
                 title={playing ? "Pause (k)" : "Play (k)"}
               >
                 {playing ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" />}
+              </button>
+
+              <button
+                className="ytp-btn"
+                onClick={() => seekBy(-seekStep)}
+                title={`Back ${seekStep}s`}
+              >
+                <RotateCcw size={17} />
+              </button>
+
+              <button
+                className="ytp-btn"
+                onClick={() => seekBy(seekStep)}
+                title={`Forward ${seekStep}s`}
+              >
+                <RotateCw size={17} />
               </button>
 
               {hasNext && (
@@ -497,7 +614,6 @@ export default function IgneelVideoPlayer({
             </div>
 
             <div className="ytp-pill-group">
-              {/* Always-Visible Subtitles (CC) Button */}
               <div className="ytp-settings-anchor">
                 <button
                   className={`ytp-btn ${activeSubId ? "active-icon" : ""}`}
@@ -559,7 +675,6 @@ export default function IgneelVideoPlayer({
                 )}
               </div>
 
-              {/* YouTube-Style Drill-Down Settings Menu */}
               <div className="ytp-settings-anchor">
                 <button
                   className={`ytp-btn ytp-gear ${settingsOpen ? "open" : ""}`}
@@ -778,8 +893,7 @@ export default function IgneelVideoPlayer({
         </div>
       </div>
 
-      {/* Chapters Strip Below Video */}
-      {chapters.length > 0 && (
+      {showChapters && chapters.length > 0 && (
         <div className="chapters-section">
           <div className="chapters-header">
             <ListVideo size={16} />

@@ -29,7 +29,6 @@ fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
         name.to_string()
     };
 
-    // 1. Check right next to the portable .exe
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             let beside_exe = exe_dir.join(&exe_name);
@@ -43,7 +42,6 @@ fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
         }
     }
 
-    // 2. Check Tauri bundled resource directory (for installed version)
     if let Ok(res_dir) = app.path().resource_dir() {
         let candidate = res_dir.join("resources").join(&exe_name);
         if candidate.exists() {
@@ -55,7 +53,6 @@ fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
         }
     }
 
-    // 3. Fallback to system PATH
     PathBuf::from(exe_name)
 }
 
@@ -224,9 +221,9 @@ fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Result<St
             "-frames:v",
             "1",
             "-vf",
-            "scale=480:-1",
+            "scale=360:-1",
             "-q:v",
-            "4",
+            "6",
             &out_str,
         ],
     )?;
@@ -322,6 +319,7 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                 }
             }
 
+            // Fast chapter parsing (no blocking FFmpeg thumbnail calls here)
             if let Some(chaps) = json["chapters"].as_array() {
                 for (i, c) in chaps.iter().enumerate() {
                     let start = c["start_time"]
@@ -337,13 +335,12 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| format!("Chapter {}", i + 1));
 
-                    let thumb = generate_thumbnail(app.clone(), path.clone(), start + 1.0).ok();
                     chapters.push(ChapterInfo {
                         id: i,
                         title,
                         start,
                         end,
-                        thumb,
+                        thumb: None,
                     });
                 }
             }
@@ -463,23 +460,6 @@ fn prepare_video(
     video_codec: String,
     audio_index: Option<usize>,
 ) -> Result<String, String> {
-    let ext = Path::new(&path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let natively_supported = (ext == "mp4" || ext == "webm" || ext == "m4v")
-        && (video_codec.is_empty()
-            || video_codec == "h264"
-            || video_codec == "vp8"
-            || video_codec == "vp9")
-        && audio_index.unwrap_or(0) == 0;
-
-    if natively_supported {
-        return Ok(path);
-    }
-
     let trans_dir = cache_dir(&app, "playable");
     let a_idx = audio_index.unwrap_or(0);
     let key = hash_key(&format!("{}_a{}", path, a_idx));
@@ -493,7 +473,11 @@ fn prepare_video(
     let out_str = out_path.to_string_lossy().to_string();
     let audio_map = format!("0:a:{}?", a_idx);
 
-    let v_codec = if video_codec == "h264" { "copy" } else { "libx264" };
+    let v_codec = if video_codec == "h264" || video_codec.is_empty() {
+        "copy"
+    } else {
+        "libx264"
+    };
 
     let mut args = vec![
         "-y",
@@ -507,7 +491,7 @@ fn prepare_video(
         v_codec,
     ];
     if v_codec == "libx264" {
-        args.extend_from_slice(&["-preset", "ultrafast", "-crf", "23"]);
+        args.extend_from_slice(&["-preset", "ultrafast", "-crf", "24"]);
     }
     args.extend_from_slice(&[
         "-c:a",
