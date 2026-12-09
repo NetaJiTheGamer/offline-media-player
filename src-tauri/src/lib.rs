@@ -197,12 +197,31 @@ fn inspect_dropped_paths(paths: Vec<String>) -> Vec<MediaFile> {
 }
 
 #[tauri::command]
-fn delete_media_file(path: String) -> Result<(), String> {
+fn read_lyrics_for_track(path: String) -> Result<Option<String>, String> {
     let p = Path::new(&path);
-    if p.exists() && p.is_file() {
-        fs::remove_file(p).map_err(|e| format!("Failed to delete file: {}", e))?;
+    let parent = match p.parent() {
+        Some(par) => par,
+        None => return Ok(None),
+    };
+    let stem = match p.file_stem().and_then(|s| s.to_str()) {
+        Some(st) => st,
+        None => return Ok(None),
+    };
+
+    for ext in ["lrc", "LRC", "txt"] {
+        let candidate = parent.join(format!("{}.{}", stem, ext));
+        if candidate.exists() && candidate.is_file() {
+            if let Ok(content) = fs::read_to_string(&candidate) {
+                return Ok(Some(content));
+            }
+        }
     }
-    Ok(())
+    Ok(None)
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {}", e))
 }
 
 #[tauri::command]
@@ -525,7 +544,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_folders,
             inspect_dropped_paths,
-            delete_media_file,
+            read_lyrics_for_track,
+            read_text_file,
             generate_thumbnail,
             probe_video,
             extract_subtitle,

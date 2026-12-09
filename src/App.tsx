@@ -38,6 +38,10 @@ import {
   List,
   Sparkles,
   Speaker,
+  Mic2,
+  ListPlus,
+  ListOrdered,
+  FileAudio,
 } from "lucide-react";
 import IgneelVideoPlayer, {
   ChapterInfo,
@@ -64,6 +68,23 @@ interface AppFolder {
   subfolders: AppFolder[];
 }
 
+interface MusicPlaylist {
+  id: string;
+  name: string;
+  trackPaths: string[];
+}
+
+interface MusicQueue {
+  id: string;
+  name: string;
+  trackPaths: string[];
+}
+
+interface LyricLine {
+  time: number;
+  text: string;
+}
+
 interface VideoMetadata {
   duration: number;
   video_codec: string;
@@ -86,10 +107,17 @@ interface ConfirmModalState {
   onConfirm: () => void;
 }
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  track: MediaFile;
+}
+
 type Mode = "video" | "music";
 type SettingsTab = "universal" | "video" | "music";
 type FolderViewMode = "thumbnail" | "simple";
 type VideoEnhanceMode = "off" | "auto" | "custom";
+type ShuffleScope = "current" | "all";
 type EqPresetName =
   | "flat"
   | "movie"
@@ -117,6 +145,8 @@ interface AppSettings {
   smoothTransitions: boolean;
   defaultFolderView: FolderViewMode;
   autoPauseOnModeSwitch: boolean;
+  showMusicBarInVideoMode: boolean;
+  showVideoPopupInMusicMode: boolean;
   // Video
   showRecentWatch: boolean;
   autoPlayNextVideo: boolean;
@@ -133,6 +163,7 @@ interface AppSettings {
   autoPlayNextTrack: boolean;
   showMusicFormatBadge: boolean;
   musicAmbientGlow: boolean;
+  shuffleScope: ShuffleScope;
   eqPreset: EqPresetName;
   eqCustomGains: number[];
   audioChannelMode: AudioChannelMode;
@@ -142,7 +173,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultMode: "video",
   smoothTransitions: true,
   defaultFolderView: "thumbnail",
-  autoPauseOnModeSwitch: true,
+  autoPauseOnModeSwitch: false,
+  showMusicBarInVideoMode: true,
+  showVideoPopupInMusicMode: true,
   showRecentWatch: true,
   autoPlayNextVideo: true,
   autoLoadSubtitles: true,
@@ -157,20 +190,22 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoPlayNextTrack: true,
   showMusicFormatBadge: true,
   musicAmbientGlow: true,
+  shuffleScope: "current",
   eqPreset: "flat",
   eqCustomGains: [0, 0, 0, 0, 0],
   audioChannelMode: "stereo",
 };
 
 const IS_BROWSER_PREVIEW =
-  typeof window !== "undefined" && !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  typeof window !== "undefined" &&
+  !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 
 const MOCK_FILES: MediaFile[] = [
   {
     path: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
     name: "Big Buck Bunny - 4K HDR Demo",
     folder: "Movies",
-    ext: "MKV",
+    ext: "MP4",
     kind: "video",
     size_mb: 158.4,
   },
@@ -181,14 +216,6 @@ const MOCK_FILES: MediaFile[] = [
     ext: "MP4",
     kind: "video",
     size_mb: 112.0,
-  },
-  {
-    path: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
-    name: "Sintel - Short Film",
-    folder: "Movies",
-    ext: "MKV",
-    kind: "video",
-    size_mb: 240.5,
   },
   {
     path: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
@@ -221,9 +248,13 @@ const MOCK_THUMBS: Record<string, string> = {
     "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg?x11217",
   "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4":
     "https://upload.wikimedia.org/wikipedia/commons/e/e8/Elephants_Dream_s5_both.jpg",
-  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4":
-    "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg",
 };
+
+const MOCK_LRC = `[00:00.50] Welcome to Igneel Synced Lyrics
+[00:04.00] Drop any .lrc file next to your song
+[00:08.50] Or click Load .LRC right inside the player
+[00:13.00] Click any lyric line to jump straight to that moment
+[00:18.00] Enjoy smooth Spotify-style offline playback`;
 
 const MOCK_META: VideoMetadata = {
   duration: 596,
@@ -243,20 +274,6 @@ const MOCK_META: VideoMetadata = {
       end: 290,
       thumb: "https://upload.wikimedia.org/wikipedia/commons/e/e8/Elephants_Dream_s5_both.jpg",
     },
-    {
-      id: 2,
-      title: "Setting the Traps",
-      start: 290,
-      end: 460,
-      thumb: "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg",
-    },
-    {
-      id: 3,
-      title: "Final Showdown",
-      start: 460,
-      end: 596,
-      thumb: "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg?x11217",
-    },
   ],
   audio_tracks: [
     { index: 0, stream_index: 1, language: "ENG", title: "English 5.1", codec: "aac" },
@@ -264,6 +281,27 @@ const MOCK_META: VideoMetadata = {
   ],
   subtitles: [],
 };
+
+function parseLrc(raw: string): LyricLine[] {
+  const lines: LyricLine[] = [];
+  const regex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  for (const row of raw.split(/\r?\n/)) {
+    const matches = Array.from(row.matchAll(regex));
+    const text = row.replace(regex, "").trim();
+    if (matches.length === 0) {
+      if (text) lines.push({ time: -1, text });
+      continue;
+    }
+    for (const m of matches) {
+      const min = parseInt(m[1], 10);
+      const sec = parseInt(m[2], 10);
+      const ms = m[3] ? parseInt(m[3].padEnd(3, "0"), 10) : 0;
+      const time = min * 60 + sec + ms / 1000;
+      lines.push({ time, text: text || "♪" });
+    }
+  }
+  return lines.sort((a, b) => a.time - b.time);
+}
 
 function formatTime(sec: number): string {
   if (!isFinite(sec) || sec < 0) return "0:00";
@@ -395,6 +433,7 @@ export default function App() {
   const [inputModal, setInputModal] = useState<InputModalState | null>(null);
   const [inputModalValue, setInputModalValue] = useState("");
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const openInputModal = (
     title: string,
@@ -416,9 +455,17 @@ export default function App() {
     setInputModalValue("");
   };
 
+  // Saved PC Folders & Single Files (all visible in Settings)
   const [folders, setFolders] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem("media_folders") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [singleFiles, setSingleFiles] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_single_files") || "[]");
     } catch {
       return [];
     }
@@ -433,6 +480,39 @@ export default function App() {
   });
   const [currentFolderPath, setCurrentFolderPath] = useState<string[]>([]);
   const [copiedFolder, setCopiedFolder] = useState<AppFolder | null>(null);
+
+  // Playlists & Persistent Multi-Queues
+  const [playlists, setPlaylists] = useState<MusicPlaylist[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_playlists") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [queues, setQueues] = useState<MusicQueue[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("igneel_queues") || "[]");
+      return saved.length > 0 ? saved : [{ id: "q_default_1", name: "Queue 1", trackPaths: [] }];
+    } catch {
+      return [{ id: "q_default_1", name: "Queue 1", trackPaths: [] }];
+    }
+  });
+  const [selectedQueueId, setSelectedQueueId] = useState<string>(() => queues[0]?.id || "q_default_1");
+  const [queuePanelOpen, setQueuePanelOpen] = useState(false);
+  const [activePlaybackQueueId, setActivePlaybackQueueId] = useState<string | null>(null);
+  const [draggedTrack, setDraggedTrack] = useState<MediaFile | null>(null);
+  const [dragOverQueue, setDragOverQueue] = useState(false);
+
+  // Lyrics State (Spotify-style synced)
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [lyricsMap, setLyricsMap] = useState<Record<string, LyricLine[]>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("igneel_lyrics_cache") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const activeLyricRef = useRef<HTMLDivElement | null>(null);
 
   const [recentWatch, setRecentWatch] = useState<MediaFile[]>(() => {
     try {
@@ -469,7 +549,6 @@ export default function App() {
   const [tagPickerFor, setTagPickerFor] = useState<{ id: string; name: string } | null>(null);
   const [newTagInput, setNewTagInput] = useState("");
 
-  // Dynamic Search Popup State (not a grid filter)
   const [search, setSearch] = useState("");
   const [searchTagFilter, setSearchTagFilter] = useState<string | null>(null);
 
@@ -492,7 +571,7 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Persistent Video State (supports Miniplayer & never resets on mode switch)
+  // Persistent Video State
   const [activeVideo, setActiveVideo] = useState<MediaFile | null>(null);
   const [videoMiniplayer, setVideoMiniplayer] = useState(false);
   const [videoIsPlaying, setVideoIsPlaying] = useState(false);
@@ -528,7 +607,6 @@ export default function App() {
     setSettings((prev) => ({ ...prev, [key]: value }));
   };
 
-  // Computed Video Enhancement CSS Filter
   const videoFilterCss = useMemo(() => {
     if (settings.videoEnhanceMode === "off") return "none";
     if (settings.videoEnhanceMode === "auto") {
@@ -542,7 +620,6 @@ export default function App() {
     settings.videoSaturation,
   ]);
 
-  // Computed Shared Audio EQ + Channel Config
   const audioConfig = useMemo(() => {
     const gains =
       settings.eqPreset === "custom"
@@ -558,56 +635,55 @@ export default function App() {
     applyAudioPipeline(audioRef.current, audioConfig);
   }, [audioConfig, activeTrack]);
 
-  useEffect(() => {
-    localStorage.setItem("igneel_settings", JSON.stringify(settings));
-  }, [settings]);
+  // Persist states
+  useEffect(() => { localStorage.setItem("igneel_settings", JSON.stringify(settings)); }, [settings]);
+  useEffect(() => { localStorage.setItem("igneel_app_folders", JSON.stringify(appFolders)); }, [appFolders]);
+  useEffect(() => { localStorage.setItem("igneel_single_files", JSON.stringify(singleFiles)); }, [singleFiles]);
+  useEffect(() => { localStorage.setItem("igneel_playlists", JSON.stringify(playlists)); }, [playlists]);
+  useEffect(() => { localStorage.setItem("igneel_queues", JSON.stringify(queues)); }, [queues]);
+  useEffect(() => { localStorage.setItem("igneel_lyrics_cache", JSON.stringify(lyricsMap)); }, [lyricsMap]);
+  useEffect(() => { localStorage.setItem("igneel_recent_watch", JSON.stringify(recentWatch)); }, [recentWatch]);
+  useEffect(() => { localStorage.setItem("igneel_starred", JSON.stringify(starredIds)); }, [starredIds]);
+  useEffect(() => { localStorage.setItem("igneel_custom_tags", JSON.stringify(customTags)); }, [customTags]);
+  useEffect(() => { localStorage.setItem("igneel_item_tags", JSON.stringify(itemTags)); }, [itemTags]);
+  useEffect(() => { localStorage.setItem("liked_songs", JSON.stringify(likedPaths)); }, [likedPaths]);
 
-  useEffect(() => {
-    localStorage.setItem("igneel_app_folders", JSON.stringify(appFolders));
-  }, [appFolders]);
+  useEffect(() => { setTheaterMode(settings.defaultTheaterMode); }, [settings.defaultTheaterMode]);
+  useEffect(() => { setFolderView(settings.defaultFolderView); }, [settings.defaultFolderView]);
 
+  // Close right-click menu on outside click
   useEffect(() => {
-    localStorage.setItem("igneel_recent_watch", JSON.stringify(recentWatch));
-  }, [recentWatch]);
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
 
-  useEffect(() => {
-    localStorage.setItem("igneel_starred", JSON.stringify(starredIds));
-  }, [starredIds]);
-
-  useEffect(() => {
-    localStorage.setItem("igneel_custom_tags", JSON.stringify(customTags));
-  }, [customTags]);
-
-  useEffect(() => {
-    localStorage.setItem("igneel_item_tags", JSON.stringify(itemTags));
-  }, [itemTags]);
-
-  useEffect(() => {
-    setTheaterMode(settings.defaultTheaterMode);
-  }, [settings.defaultTheaterMode]);
-
-  useEffect(() => {
-    setFolderView(settings.defaultFolderView);
-  }, [settings.defaultFolderView]);
-
+  // Load both saved folders AND saved single files on startup/change
   useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
     localStorage.setItem("media_folders", JSON.stringify(folders));
-    if (folders.length === 0) {
+    if (folders.length === 0 && singleFiles.length === 0) {
       setFiles([]);
       return;
     }
     setScanning(true);
-    invoke<MediaFile[]>("scan_folders", { folders })
-      .then((res) => setFiles(res))
+    Promise.all([
+      folders.length > 0 ? invoke<MediaFile[]>("scan_folders", { folders }) : Promise.resolve([]),
+      singleFiles.length > 0
+        ? invoke<MediaFile[]>("inspect_dropped_paths", { paths: singleFiles })
+        : Promise.resolve([]),
+    ])
+      .then(([folderItems, singleItems]) => {
+        const map = new Map<string, MediaFile>();
+        folderItems.forEach((f) => map.set(f.path, f));
+        singleItems.forEach((f) => map.set(f.path, f));
+        setFiles(Array.from(map.values()));
+      })
       .catch((err) => console.error("Scan error:", err))
       .finally(() => setScanning(false));
-  }, [folders]);
+  }, [folders, singleFiles]);
 
-  useEffect(() => {
-    localStorage.setItem("liked_songs", JSON.stringify(likedPaths));
-  }, [likedPaths]);
-
+  // Native Drag & Drop
   useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
     let unlisten: (() => void) | undefined;
@@ -624,6 +700,7 @@ export default function App() {
           try {
             const dropped = await invoke<MediaFile[]>("inspect_dropped_paths", { paths });
             if (dropped.length === 0) return;
+            setSingleFiles((prev) => Array.from(new Set([...prev, ...dropped.map((d) => d.path)])));
             setFiles((prev) => {
               const map = new Map(prev.map((f) => [f.path, f]));
               dropped.forEach((d) => map.set(d.path, d));
@@ -683,13 +760,14 @@ export default function App() {
     });
   };
 
-  // Safe In-App Removal Only (Never deletes from device!)
+  // Safe In-App Removal Only (Never deletes from device)
   const handleRemoveVideoFromApp = (v: MediaFile) => {
     setConfirmModal({
       title: "Remove Video from App",
-      message: `Remove "${v.name}" from Igneel? The file will stay safe on your PC.`,
+      message: `Remove "${v.name}" from Igneel? The file will remain safe on your PC.`,
       confirmLabel: "Remove",
       onConfirm: () => {
+        setSingleFiles((prev) => prev.filter((p) => p !== v.path));
         setFiles((prev) => prev.filter((f) => f.path !== v.path));
         setAppFolders((prev) => removeVideoFromFolderTree(prev, v.path));
         setRecentWatch((prev) => prev.filter((r) => r.path !== v.path));
@@ -703,11 +781,24 @@ export default function App() {
 
   const handleRemoveTrackFromApp = (track: MediaFile) => {
     setConfirmModal({
-      title: "Remove Song from App",
-      message: `Remove "${track.name}" from Igneel? The file will stay safe on your PC.`,
+      title: "Remove Track from App",
+      message: `Remove "${track.name}" from Igneel? The file will remain safe on your PC.`,
       confirmLabel: "Remove",
       onConfirm: () => {
+        setSingleFiles((prev) => prev.filter((p) => p !== track.path));
         setFiles((prev) => prev.filter((f) => f.path !== track.path));
+        setPlaylists((prev) =>
+          prev.map((pl) => ({
+            ...pl,
+            trackPaths: pl.trackPaths.filter((p) => p !== track.path),
+          }))
+        );
+        setQueues((prev) =>
+          prev.map((q) => ({
+            ...q,
+            trackPaths: q.trackPaths.filter((p) => p !== track.path),
+          }))
+        );
         if (activeTrack?.path === track.path) {
           if (audioRef.current) audioRef.current.pause();
           setActiveTrack(null);
@@ -735,7 +826,6 @@ export default function App() {
     [appFolders, currentFolderPath]
   );
 
-  // Library grids no longer filter by search bar (search bar opens its own dynamic popup)
   const visibleSubfolders = useMemo(() => {
     const list = currentAppFolder ? currentAppFolder.subfolders : appFolders;
     return list.filter((f) => {
@@ -758,7 +848,18 @@ export default function App() {
     });
   }, [files, currentAppFolder, onlyStarred, starredIds, activeTagFilter, itemTags]);
 
-  const allSongs = useMemo(() => files.filter((f) => f.kind === "audio"), [files]);
+  // Music Library includes all audio files + MP4/M4V/WebM videos (played as audio-only!)
+  const allSongs = useMemo(() => {
+    return files.filter(
+      (f) => f.kind === "audio" || ["MP4", "M4V", "WEBM"].includes(f.ext.toUpperCase())
+    );
+  }, [files]);
+
+  const songByPath = useMemo(() => {
+    const map = new Map<string, MediaFile>();
+    allSongs.forEach((s) => map.set(s.path, s));
+    return map;
+  }, [allSongs]);
 
   const musicFolders = useMemo(() => {
     const set = new Set(allSongs.map((s) => s.folder));
@@ -766,6 +867,12 @@ export default function App() {
   }, [allSongs]);
 
   const visibleSongs = useMemo(() => {
+    if (musicFilter.startsWith("PL:")) {
+      const plId = musicFilter.slice(3);
+      const pl = playlists.find((p) => p.id === plId);
+      if (!pl) return [];
+      return pl.trackPaths.map((p) => songByPath.get(p)).filter(Boolean) as MediaFile[];
+    }
     return allSongs.filter((s) => {
       if (musicFilter === "LIKED" && !likedPaths.includes(s.path)) return false;
       if (musicFilter !== "ALL" && musicFilter !== "LIKED" && s.folder !== musicFilter) {
@@ -773,9 +880,14 @@ export default function App() {
       }
       return true;
     });
-  }, [allSongs, musicFilter, likedPaths]);
+  }, [allSongs, musicFilter, likedPaths, playlists, songByPath]);
 
-  // Dynamic Real-Time Search Results (Videos + Audios, with Tag Sort)
+  const selectedQueue = useMemo(
+    () => queues.find((q) => q.id === selectedQueueId) || queues[0] || null,
+    [queues, selectedQueueId]
+  );
+
+  // Dynamic Real-Time Search Results
   const searchResults = useMemo(() => {
     if (!search.trim()) return [];
     return files.filter((f) => {
@@ -845,6 +957,166 @@ export default function App() {
     };
   }, [activeVideo?.path, videoMeta.chapters.length]);
 
+  // Auto-load .lrc lyrics when activeTrack changes
+  useEffect(() => {
+    if (!activeTrack) return;
+    if (lyricsMap[activeTrack.path]) return;
+
+    if (IS_BROWSER_PREVIEW) {
+      setLyricsMap((prev) => ({ ...prev, [activeTrack.path]: parseLrc(MOCK_LRC) }));
+      return;
+    }
+
+    invoke<string | null>("read_lyrics_for_track", { path: activeTrack.path })
+      .then((raw) => {
+        if (raw) {
+          setLyricsMap((prev) => ({ ...prev, [activeTrack.path]: parseLrc(raw) }));
+        }
+      })
+      .catch(() => {});
+  }, [activeTrack?.path]);
+
+  const activeLyrics = activeTrack ? lyricsMap[activeTrack.path] || [] : [];
+  const activeLyricIndex = useMemo(() => {
+    if (activeLyrics.length === 0) return -1;
+    let idx = -1;
+    for (let i = 0; i < activeLyrics.length; i++) {
+      if (activeLyrics[i].time >= 0 && currentTime >= activeLyrics[i].time) {
+        idx = i;
+      }
+    }
+    return idx;
+  }, [activeLyrics, currentTime]);
+
+  useEffect(() => {
+    if (lyricsOpen && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [activeLyricIndex, lyricsOpen]);
+
+  const handleLoadLrcFile = async (track: MediaFile) => {
+    if (IS_BROWSER_PREVIEW) {
+      setLyricsMap((prev) => ({ ...prev, [track.path]: parseLrc(MOCK_LRC) }));
+      setLyricsOpen(true);
+      return;
+    }
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Lyrics", extensions: ["lrc", "txt"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    try {
+      const content = await invoke<string>("read_text_file", { path: selected });
+      setLyricsMap((prev) => ({ ...prev, [track.path]: parseLrc(content) }));
+      setLyricsOpen(true);
+    } catch (err) {
+      console.error("LRC load error:", err);
+    }
+  };
+
+  // ================= PLAYLIST & QUEUE ACTIONS =================
+  const handleCreatePlaylist = () => {
+    openInputModal("Create New Playlist", "Enter playlist name...", "", "Create", (name) => {
+      const newPl: MusicPlaylist = {
+        id: `pl_${Date.now()}`,
+        name,
+        trackPaths: [],
+      };
+      setPlaylists((prev) => [...prev, newPl]);
+      setMusicFilter(`PL:${newPl.id}`);
+    });
+  };
+
+  const handleDeletePlaylist = (plId: string) => {
+    setPlaylists((prev) => prev.filter((p) => p.id !== plId));
+    if (musicFilter === `PL:${plId}`) setMusicFilter("ALL");
+  };
+
+  const addTrackToPlaylist = (plId: string, trackPath: string) => {
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === plId && !pl.trackPaths.includes(trackPath)
+          ? { ...pl, trackPaths: [...pl.trackPaths, trackPath] }
+          : pl
+      )
+    );
+  };
+
+  const handleCreateQueue = () => {
+    const nextNum = queues.length + 1;
+    openInputModal(
+      "Create New Queue",
+      `e.g. Queue ${nextNum}`,
+      `Queue ${nextNum}`,
+      "Create Queue",
+      (name) => {
+        const newQ: MusicQueue = {
+          id: `q_${Date.now()}`,
+          name,
+          trackPaths: [],
+        };
+        setQueues((prev) => [...prev, newQ]);
+        setSelectedQueueId(newQ.id);
+        setQueuePanelOpen(true);
+      }
+    );
+  };
+
+  const handleDeleteQueue = (qId: string) => {
+    setQueues((prev) => {
+      const next = prev.filter((q) => q.id !== qId);
+      if (selectedQueueId === qId) {
+        setSelectedQueueId(next[0]?.id || "");
+      }
+      if (activePlaybackQueueId === qId) {
+        setActivePlaybackQueueId(null);
+      }
+      return next;
+    });
+  };
+
+  const addTrackToQueue = (qId: string, trackPath: string) => {
+    setQueues((prev) =>
+      prev.map((q) =>
+        q.id === qId ? { ...q, trackPaths: [...q.trackPaths, trackPath] } : q
+      )
+    );
+  };
+
+  const removeTrackFromQueue = (qId: string, index: number) => {
+    setQueues((prev) =>
+      prev.map((q) =>
+        q.id === qId
+          ? { ...q, trackPaths: q.trackPaths.filter((_, i) => i !== index) }
+          : q
+      )
+    );
+  };
+
+  const shuffleQueueTracks = (qId: string) => {
+    setQueues((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const copy = [...q.trackPaths];
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return { ...q, trackPaths: copy };
+      })
+    );
+  };
+
+  const playFromQueue = (q: MusicQueue, startIndex = 0) => {
+    const firstPath = q.trackPaths[startIndex];
+    if (!firstPath) return;
+    const track = songByPath.get(firstPath);
+    if (!track) return;
+    setActivePlaybackQueueId(q.id);
+    playTrack(track, true);
+  };
+
+  // ================= FOLDER & FILE PICKERS =================
   const handleCreateFolder = () => {
     openInputModal("Create New Folder", "Enter folder name...", "", "Create", (name) => {
       const newFolder: AppFolder = {
@@ -898,9 +1170,7 @@ export default function App() {
     }
   };
 
-  const handleCopyFolder = (folder: AppFolder) => {
-    setCopiedFolder(folder);
-  };
+  const handleCopyFolder = (folder: AppFolder) => setCopiedFolder(folder);
 
   const handlePasteFolder = () => {
     if (!copiedFolder) return;
@@ -917,7 +1187,7 @@ export default function App() {
     }
   };
 
-  const handleAddVideoFiles = async () => {
+  const handleAddMediaFiles = async (type: "video" | "audio") => {
     if (IS_BROWSER_PREVIEW) {
       alert("Browser Preview Mode: File picker works in the Windows .exe.");
       return;
@@ -925,25 +1195,25 @@ export default function App() {
     const selected = await open({
       multiple: true,
       filters: [
-        {
-          name: "Videos",
-          extensions: ["mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "wmv", "ts"],
-        },
+        type === "video"
+          ? { name: "Videos", extensions: ["mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "wmv", "ts"] }
+          : { name: "Audio & MP4", extensions: ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "mp4"] },
       ],
     });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
     const inspected = await invoke<MediaFile[]>("inspect_dropped_paths", { paths });
-    const onlyVideos = inspected.filter((f) => f.kind === "video");
-    if (onlyVideos.length === 0) return;
+    if (inspected.length === 0) return;
 
-    if (currentFolderPath.length === 0) {
-      setFiles((prev) => {
-        const map = new Map(prev.map((f) => [f.path, f]));
-        onlyVideos.forEach((v) => map.set(v.path, v));
-        return Array.from(map.values());
-      });
-    } else {
+    setSingleFiles((prev) => Array.from(new Set([...prev, ...inspected.map((i) => i.path)])));
+    setFiles((prev) => {
+      const map = new Map(prev.map((f) => [f.path, f]));
+      inspected.forEach((v) => map.set(v.path, v));
+      return Array.from(map.values());
+    });
+
+    if (type === "video" && currentFolderPath.length > 0) {
+      const onlyVideos = inspected.filter((f) => f.kind === "video");
       setAppFolders((prev) =>
         updateFolderTree(prev, currentFolderPath, (target) => {
           const map = new Map(target.videos.map((v) => [v.path, v]));
@@ -994,8 +1264,15 @@ export default function App() {
     setFolders((prev) => prev.filter((f) => f !== folderPath));
   };
 
+  const handleRemoveSingleFile = (filePath: string) => {
+    setSingleFiles((prev) => prev.filter((p) => p !== filePath));
+    setFiles((prev) => prev.filter((f) => f.path !== filePath));
+    setAppFolders((prev) => removeVideoFromFolderTree(prev, filePath));
+  };
+
   const handleClearFolders = () => {
     setFolders([]);
+    setSingleFiles([]);
     setAppFolders([]);
     setCurrentFolderPath([]);
     setRecentWatch([]);
@@ -1006,9 +1283,7 @@ export default function App() {
     setIsPlaying(false);
   };
 
-  const handleResetSettings = () => {
-    setSettings(DEFAULT_SETTINGS);
-  };
+  const handleResetSettings = () => setSettings(DEFAULT_SETTINGS);
 
   const toggleLike = (path: string) => {
     setLikedPaths((prev) =>
@@ -1040,6 +1315,7 @@ export default function App() {
     }
   };
 
+  // Playing a video automatically pauses music
   const playVideo = async (v: MediaFile, audioIndex = 0) => {
     if (audioRef.current) {
       audioRef.current.pause();
@@ -1098,7 +1374,6 @@ export default function App() {
       .catch(() => {});
   };
 
-  // Back button: Pop out to Miniplayer ONLY if video is currently playing
   const handleBackFromVideo = () => {
     if (videoIsPlaying) {
       setVideoMiniplayer(true);
@@ -1166,7 +1441,9 @@ export default function App() {
     loadSubtitleTrack(activeVideo.path, newSub);
   };
 
-  const playTrack = (track: MediaFile) => {
+  // Playing music automatically pauses video
+  const playTrack = (track: MediaFile, keepQueue = false) => {
+    if (!keepQueue) setActivePlaybackQueueId(null);
     setVideoPauseSignal((n) => n + 1);
     setActiveTrack(track);
     setIsPlaying(true);
@@ -1197,30 +1474,52 @@ export default function App() {
       audio.pause();
       setIsPlaying(false);
     } else {
+      setVideoPauseSignal((n) => n + 1);
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
     }
   };
 
+  // Next track respects Active Queue, Shuffle Scope (All vs Current), or In-Order Playback
   const playNextTrack = () => {
-    if (visibleSongs.length === 0) return;
+    if (activePlaybackQueueId) {
+      const q = queues.find((item) => item.id === activePlaybackQueueId);
+      if (q && q.trackPaths.length > 0) {
+        const list = q.trackPaths.map((p) => songByPath.get(p)).filter(Boolean) as MediaFile[];
+        if (list.length > 0) {
+          if (shuffle) {
+            playTrack(list[Math.floor(Math.random() * list.length)], true);
+            return;
+          }
+          const idx = list.findIndex((s) => s.path === activeTrack?.path);
+          playTrack(list[(idx + 1) % list.length], true);
+          return;
+        }
+      }
+    }
+
+    const pool =
+      shuffle && settings.shuffleScope === "all" ? allSongs : visibleSongs;
+    if (pool.length === 0) return;
+
     if (shuffle) {
-      const rand = visibleSongs[Math.floor(Math.random() * visibleSongs.length)];
+      const rand = pool[Math.floor(Math.random() * pool.length)];
       playTrack(rand);
       return;
     }
-    const idx = visibleSongs.findIndex((s) => s.path === activeTrack?.path);
-    const next = visibleSongs[(idx + 1) % visibleSongs.length];
+    const idx = pool.findIndex((s) => s.path === activeTrack?.path);
+    const next = pool[(idx + 1) % pool.length];
     playTrack(next);
   };
 
   const playPrevTrack = () => {
-    if (visibleSongs.length === 0) return;
+    const pool = visibleSongs.length > 0 ? visibleSongs : allSongs;
+    if (pool.length === 0) return;
     if (audioRef.current && audioRef.current.currentTime > 3) {
       audioRef.current.currentTime = 0;
       return;
     }
-    const idx = visibleSongs.findIndex((s) => s.path === activeTrack?.path);
-    const prev = visibleSongs[(idx - 1 + visibleSongs.length) % visibleSongs.length];
+    const idx = pool.findIndex((s) => s.path === activeTrack?.path);
+    const prev = pool[(idx - 1 + pool.length) % pool.length];
     playTrack(prev);
   };
 
@@ -1232,7 +1531,6 @@ export default function App() {
     }
   };
 
-  // Switching modes never resets video position; pauses only if setting is enabled
   const switchMode = (newMode: Mode) => {
     if (newMode === mode) return;
     if (settings.autoPauseOnModeSwitch) {
@@ -1251,7 +1549,18 @@ export default function App() {
   }, []);
 
   const showFullWatchPage = mode === "video" && activeVideo && !videoMiniplayer;
-  const showMiniplayer = Boolean(activeVideo && (videoMiniplayer || (mode === "music" && videoIsPlaying)));
+  const showMiniplayer = Boolean(
+    activeVideo &&
+      ((mode === "video" && videoMiniplayer) ||
+        (mode === "music" && settings.showVideoPopupInMusicMode && videoIsPlaying))
+  );
+  const showBottomMusicBar = Boolean(
+    activeTrack && (mode === "music" || settings.showMusicBarInVideoMode)
+  );
+
+  const currentPlaylistObj = musicFilter.startsWith("PL:")
+    ? playlists.find((p) => p.id === musicFilter.slice(3))
+    : null;
 
   return (
     <div className={`app-shell mode-${mode}`}>
@@ -1282,7 +1591,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Dynamic Search Bar + Popup */}
         <div className="topbar-center">
           <div className="search-box">
             <Search size={16} className="search-icon" />
@@ -1305,7 +1613,6 @@ export default function App() {
               </button>
             )}
 
-            {/* Live Search Popup Overlay (appears only when typing) */}
             {search.trim().length > 0 && (
               <div className="search-popup">
                 <div className="search-popup-tags">
@@ -1401,7 +1708,7 @@ export default function App() {
           </div>
         ) : (
           <>
-            {/* Persistent Video Player Mount (Never unmounts when switching modes or miniplayer!) */}
+            {/* Persistent Video Player Mount */}
             {activeVideo && (
               <div
                 className={
@@ -1515,7 +1822,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Video Library Grid */}
+            {/* Video Library */}
             {mode === "video" && !showFullWatchPage && (
               <div className="yt-grid-container">
                 {settings.showRecentWatch &&
@@ -1656,7 +1963,7 @@ export default function App() {
                     <button className="toolbar-btn" onClick={handleCreateFolder}>
                       <FolderPlus size={14} /> New Folder
                     </button>
-                    <button className="toolbar-btn" onClick={handleAddVideoFiles}>
+                    <button className="toolbar-btn" onClick={() => handleAddMediaFiles("video")}>
                       <FilePlus size={14} /> Add Video File
                     </button>
                     {copiedFolder && (
@@ -1694,9 +2001,7 @@ export default function App() {
                             onDragLeave={() => setDragOverFolderId(null)}
                             onDrop={(e) => {
                               e.preventDefault();
-                              if (draggedVideo) {
-                                handleMoveVideoToFolder(draggedVideo, fld.id);
-                              }
+                              if (draggedVideo) handleMoveVideoToFolder(draggedVideo, fld.id);
                             }}
                           >
                             <div className="folder-thumb-preview">
@@ -1773,9 +2078,7 @@ export default function App() {
                           onDragLeave={() => setDragOverFolderId(null)}
                           onDrop={(e) => {
                             e.preventDefault();
-                            if (draggedVideo) {
-                              handleMoveVideoToFolder(draggedVideo, fld.id);
-                            }
+                            if (draggedVideo) handleMoveVideoToFolder(draggedVideo, fld.id);
                           }}
                         >
                           <div className="app-folder-left">
@@ -1842,7 +2145,7 @@ export default function App() {
                         : "Drag & drop videos, create a folder, or add a video file."}
                     </p>
                     <div className="empty-actions">
-                      <button className="primary-cta" onClick={handleAddVideoFiles}>
+                      <button className="primary-cta" onClick={() => handleAddMediaFiles("video")}>
                         <FilePlus size={17} /> Add Video File
                       </button>
                       <button className="secondary-btn" onClick={handleAddFolder}>
@@ -1992,9 +2295,9 @@ export default function App() {
               </div>
             )}
 
-            {/* Music Mode */}
+            {/* ================= MUSIC MODE (WITH PLAYLISTS, SYNCED LYRICS & MULTI-QUEUE) ================= */}
             {mode === "music" && (
-              <div className="music-layout">
+              <div className={`music-layout ${queuePanelOpen ? "with-queue" : ""}`}>
                 <aside className="music-sidebar">
                   <div className="sidebar-section">
                     <div className="sidebar-label">YOUR LIBRARY</div>
@@ -2003,7 +2306,7 @@ export default function App() {
                       onClick={() => setMusicFilter("ALL")}
                     >
                       <ListMusic size={16} />
-                      <span>All Songs</span>
+                      <span>All Music & MP4</span>
                       <span className="sidebar-count">{allSongs.length}</span>
                     </button>
                     <button
@@ -2014,6 +2317,49 @@ export default function App() {
                       <span>Liked Songs</span>
                       <span className="sidebar-count">{likedPaths.length}</span>
                     </button>
+                    <button
+                      className="sidebar-item"
+                      onClick={() => handleAddMediaFiles("audio")}
+                    >
+                      <FileAudio size={16} />
+                      <span>Add Audio / MP4 File</span>
+                    </button>
+                  </div>
+
+                  <div className="sidebar-section">
+                    <div className="sidebar-label-row">
+                      <span>PLAYLISTS</span>
+                      <button
+                        className="sidebar-add-btn"
+                        onClick={handleCreatePlaylist}
+                        title="Create Playlist"
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                    {playlists.length === 0 ? (
+                      <div className="sidebar-empty-hint">No playlists yet</div>
+                    ) : (
+                      playlists.map((pl) => (
+                        <div key={pl.id} className="sidebar-pl-row">
+                          <button
+                            className={`sidebar-item ${musicFilter === `PL:${pl.id}` ? "active" : ""}`}
+                            onClick={() => setMusicFilter(`PL:${pl.id}`)}
+                          >
+                            <ListMusic size={15} />
+                            <span>{pl.name}</span>
+                            <span className="sidebar-count">{pl.trackPaths.length}</span>
+                          </button>
+                          <button
+                            className="sidebar-del-btn"
+                            title="Delete playlist"
+                            onClick={() => handleDeletePlaylist(pl.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </div>
 
                   <div className="sidebar-section">
@@ -2032,129 +2378,477 @@ export default function App() {
                 </aside>
 
                 <section className="music-main">
-                  <div
-                    className={`music-hero ${settings.musicAmbientGlow ? "ambient-glow" : ""}`}
-                  >
-                    <div className={`hero-art ${musicFilter === "LIKED" ? "liked-art" : ""}`}>
-                      {musicFilter === "LIKED" ? <Heart size={52} /> : <Music size={52} />}
-                    </div>
-                    <div className="hero-info">
-                      <span className="hero-type">OFFLINE COLLECTION</span>
-                      <h1>
-                        {musicFilter === "ALL"
-                          ? "All Local Music"
-                          : musicFilter === "LIKED"
-                          ? "Liked Songs"
-                          : musicFilter}
-                      </h1>
-                      <p>
-                        {visibleSongs.length} {visibleSongs.length === 1 ? "track" : "tracks"}
-                      </p>
-                      {visibleSongs.length > 0 && (
-                        <div className="hero-actions">
+                  {/* Spotify-Style Synced Lyrics View */}
+                  {lyricsOpen && activeTrack ? (
+                    <div className="lyrics-view">
+                      <div className="lyrics-header">
+                        <div className="lyrics-track-meta">
+                          <div className="mini-art">
+                            <Music size={18} />
+                          </div>
+                          <div>
+                            <h2>{activeTrack.name}</h2>
+                            <p>
+                              {activeTrack.folder} • {activeTrack.ext} • {activeTrack.size_mb} MB
+                            </p>
+                          </div>
+                        </div>
+                        <div className="lyrics-header-actions">
+                          <button
+                            className="toolbar-btn"
+                            onClick={() => handleLoadLrcFile(activeTrack)}
+                          >
+                            <FolderPlus size={14} /> Load .LRC File
+                          </button>
+                          <button
+                            className="toolbar-btn"
+                            onClick={() => setLyricsOpen(false)}
+                          >
+                            <X size={14} /> Close Lyrics
+                          </button>
+                        </div>
+                      </div>
+
+                      {activeLyrics.length === 0 ? (
+                        <div className="empty-state">
+                          <Mic2 size={44} className="empty-icon" />
+                          <h2>No Lyrics Loaded</h2>
+                          <p>
+                            Put a matching <code>.lrc</code> file in the same folder, or load one manually.
+                          </p>
                           <button
                             className="play-all-btn"
-                            onClick={() => playTrack(visibleSongs[0])}
+                            onClick={() => handleLoadLrcFile(activeTrack)}
                           >
-                            <Play size={18} fill="currentColor" /> Play All
+                            Load .LRC File
                           </button>
-                          <button
-                            className={`shuffle-pill ${shuffle ? "on" : ""}`}
-                            onClick={() => {
-                              setShuffle(true);
-                              playTrack(
-                                visibleSongs[Math.floor(Math.random() * visibleSongs.length)]
-                              );
-                            }}
-                          >
-                            <Shuffle size={16} /> Shuffle
-                          </button>
+                        </div>
+                      ) : (
+                        <div className="lyrics-scroll">
+                          {activeLyrics.map((line, i) => {
+                            const isCurrent = i === activeLyricIndex;
+                            const isPast = activeLyricIndex > i;
+                            return (
+                              <div
+                                key={`${line.time}_${i}`}
+                                ref={isCurrent ? activeLyricRef : null}
+                                className={`lyric-line ${
+                                  isCurrent ? "current" : isPast ? "past" : ""
+                                }`}
+                                onClick={() => {
+                                  if (line.time >= 0 && audioRef.current) {
+                                    audioRef.current.currentTime = line.time;
+                                    setCurrentTime(line.time);
+                                  }
+                                }}
+                              >
+                                {line.text}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
-                  </div>
-
-                  {visibleSongs.length === 0 ? (
-                    <div className="empty-state">
-                      <Music size={44} className="empty-icon" />
-                      <p>No audio files found here.</p>
-                    </div>
                   ) : (
-                    <div className="track-table">
-                      <div className="track-row track-header">
-                        <span>#</span>
-                        <span>TITLE</span>
-                        <span>FOLDER</span>
-                        <span>{settings.showMusicFormatBadge ? "FORMAT" : ""}</span>
-                        <span></span>
-                      </div>
-                      {visibleSongs.map((track, idx) => {
-                        const current = activeTrack?.path === track.path;
-                        const liked = likedPaths.includes(track.path);
-                        return (
-                          <div
-                            key={track.path}
-                            className={`track-row ${current ? "current" : ""}`}
-                            onClick={() => playTrack(track)}
-                          >
-                            <span className="track-num-cell">
-                              {current && isPlaying ? (
-                                <span className="eq-bars">
-                                  <i />
-                                  <i />
-                                  <i />
-                                </span>
-                              ) : (
-                                <>
-                                  <span className="track-index">{idx + 1}</span>
-                                  <Play size={14} fill="currentColor" className="track-hover-play" />
-                                </>
-                              )}
-                            </span>
-                            <div className="track-title-cell">
-                              <div className="track-avatar">
-                                <Music size={14} />
-                              </div>
-                              <span className="track-name">{track.name}</span>
-                            </div>
-                            <span className="track-folder">{track.folder}</span>
-                            <span>
-                              {settings.showMusicFormatBadge && (
-                                <span className="format-pill">{track.ext}</span>
-                              )}
-                            </span>
-                            <div className="track-row-actions">
-                              <button
-                                className={`like-btn ${liked ? "liked" : ""}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleLike(track.path);
-                                }}
-                              >
-                                <Heart size={15} fill={liked ? "currentColor" : "none"} />
-                              </button>
-                              <button
-                                className="like-btn del"
-                                title="Remove from app"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemoveTrackFromApp(track);
-                                }}
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
+                    <>
+                      <div
+                        className={`music-hero ${settings.musicAmbientGlow ? "ambient-glow" : ""}`}
+                      >
+                        <div className={`hero-art ${musicFilter === "LIKED" ? "liked-art" : ""}`}>
+                          {musicFilter === "LIKED" ? <Heart size={52} /> : <Music size={52} />}
+                        </div>
+                        <div className="hero-info">
+                          <span className="hero-type">
+                            {currentPlaylistObj ? "CUSTOM PLAYLIST" : "OFFLINE COLLECTION"}
+                          </span>
+                          <h1>
+                            {musicFilter === "ALL"
+                              ? "All Local Music"
+                              : musicFilter === "LIKED"
+                              ? "Liked Songs"
+                              : currentPlaylistObj
+                              ? currentPlaylistObj.name
+                              : musicFilter}
+                          </h1>
+                          <p>
+                            {visibleSongs.length} {visibleSongs.length === 1 ? "track" : "tracks"} •{" "}
+                            {shuffle
+                              ? settings.shuffleScope === "all"
+                                ? "Shuffle: All Music"
+                                : "Shuffle: Current List"
+                              : "Order: As Added"}
+                          </p>
+                          <div className="hero-actions">
+                            {visibleSongs.length > 0 && (
+                              <>
+                                <button
+                                  className="play-all-btn"
+                                  onClick={() => {
+                                    setShuffle(false);
+                                    playTrack(visibleSongs[0]);
+                                  }}
+                                >
+                                  <Play size={18} fill="currentColor" /> Play in Order
+                                </button>
+                                <button
+                                  className={`shuffle-pill ${shuffle && settings.shuffleScope === "current" ? "on" : ""}`}
+                                  onClick={() => {
+                                    setShuffle(true);
+                                    updateSetting("shuffleScope", "current");
+                                    playTrack(
+                                      visibleSongs[Math.floor(Math.random() * visibleSongs.length)]
+                                    );
+                                  }}
+                                >
+                                  <Shuffle size={15} /> Shuffle List
+                                </button>
+                                <button
+                                  className={`shuffle-pill ${shuffle && settings.shuffleScope === "all" ? "on" : ""}`}
+                                  onClick={() => {
+                                    setShuffle(true);
+                                    updateSetting("shuffleScope", "all");
+                                    if (allSongs.length > 0) {
+                                      playTrack(allSongs[Math.floor(Math.random() * allSongs.length)]);
+                                    }
+                                  }}
+                                >
+                                  <Shuffle size={15} /> Shuffle All
+                                </button>
+                              </>
+                            )}
+                            <button
+                              className={`shuffle-pill ${queuePanelOpen ? "on" : ""}`}
+                              onClick={() => setQueuePanelOpen((o) => !o)}
+                            >
+                              <ListOrdered size={15} /> Queues ({queues.length})
+                            </button>
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      </div>
+
+                      {visibleSongs.length === 0 ? (
+                        <div className="empty-state">
+                          <Music size={44} className="empty-icon" />
+                          <p>No audio or MP4 files found here.</p>
+                        </div>
+                      ) : (
+                        <div className="track-table">
+                          <div className="track-row track-header">
+                            <span>#</span>
+                            <span>TITLE (Drag to Queue or Right-Click)</span>
+                            <span>FOLDER</span>
+                            <span>{settings.showMusicFormatBadge ? "FORMAT" : ""}</span>
+                            <span>SIZE</span>
+                            <span></span>
+                          </div>
+                          {visibleSongs.map((track, idx) => {
+                            const current = activeTrack?.path === track.path;
+                            const liked = likedPaths.includes(track.path);
+                            return (
+                              <div
+                                key={track.path}
+                                className={`track-row ${current ? "current" : ""}`}
+                                draggable
+                                onDragStart={() => setDraggedTrack(track)}
+                                onDragEnd={() => {
+                                  setDraggedTrack(null);
+                                  setDragOverQueue(false);
+                                }}
+                                onClick={() => playTrack(track)}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  setContextMenu({
+                                    x: Math.min(e.clientX, window.innerWidth - 240),
+                                    y: Math.min(e.clientY, window.innerHeight - 320),
+                                    track,
+                                  });
+                                }}
+                              >
+                                <span className="track-num-cell">
+                                  {current && isPlaying ? (
+                                    <span className="eq-bars">
+                                      <i />
+                                      <i />
+                                      <i />
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="track-index">{idx + 1}</span>
+                                      <Play size={14} fill="currentColor" className="track-hover-play" />
+                                    </>
+                                  )}
+                                </span>
+                                <div className="track-title-cell">
+                                  <div className="track-avatar">
+                                    {track.kind === "video" ? <Film size={14} /> : <Music size={14} />}
+                                  </div>
+                                  <span className="track-name">{track.name}</span>
+                                </div>
+                                <span className="track-folder">{track.folder}</span>
+                                <span>
+                                  {settings.showMusicFormatBadge && (
+                                    <span className="format-pill">
+                                      {track.kind === "video" ? `${track.ext} AUDIO` : track.ext}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="track-folder">{track.size_mb} MB</span>
+                                <div className="track-row-actions">
+                                  <button
+                                    className="like-btn"
+                                    title="Add to selected queue"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (selectedQueue) {
+                                        addTrackToQueue(selectedQueue.id, track.path);
+                                        setQueuePanelOpen(true);
+                                      }
+                                    }}
+                                  >
+                                    <ListPlus size={15} />
+                                  </button>
+                                  <button
+                                    className={`like-btn ${liked ? "liked" : ""}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleLike(track.path);
+                                    }}
+                                  >
+                                    <Heart size={15} fill={liked ? "currentColor" : "none"} />
+                                  </button>
+                                  <button
+                                    className="like-btn del"
+                                    title="Remove from app"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRemoveTrackFromApp(track);
+                                    }}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </section>
+
+                {/* Right-Side Persistent Multi-Queue Panel */}
+                {queuePanelOpen && (
+                  <aside
+                    className={`queue-panel ${dragOverQueue ? "drop-active" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverQueue(true);
+                    }}
+                    onDragLeave={() => setDragOverQueue(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverQueue(false);
+                      if (draggedTrack && selectedQueue) {
+                        addTrackToQueue(selectedQueue.id, draggedTrack.path);
+                      }
+                    }}
+                  >
+                    <div className="queue-panel-header">
+                      <h3>Queues</h3>
+                      <div className="queue-header-btns">
+                        <button
+                          className="small-btn"
+                          onClick={handleCreateQueue}
+                          title="Create New Queue"
+                        >
+                          <Plus size={13} /> New
+                        </button>
+                        <button
+                          className="modal-close"
+                          onClick={() => setQueuePanelOpen(false)}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Queue Selector Tabs (Queue 1, Queue 2, ...) */}
+                    <div className="queue-tabs">
+                      {queues.map((q) => (
+                        <div
+                          key={q.id}
+                          className={`queue-tab-chip ${selectedQueue?.id === q.id ? "active" : ""}`}
+                          onClick={() => setSelectedQueueId(q.id)}
+                        >
+                          <span>
+                            {q.name} ({q.trackPaths.length})
+                          </span>
+                          {queues.length > 1 && (
+                            <button
+                              className="queue-tab-del"
+                              title="Remove queue"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteQueue(q.id);
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {selectedQueue && (
+                      <>
+                        <div className="queue-controls-row">
+                          <button
+                            className="queue-play-btn"
+                            disabled={selectedQueue.trackPaths.length === 0}
+                            onClick={() => playFromQueue(selectedQueue, 0)}
+                          >
+                            <Play size={13} fill="currentColor" /> Play
+                          </button>
+                          <button
+                            className="small-btn"
+                            disabled={selectedQueue.trackPaths.length < 2}
+                            onClick={() => shuffleQueueTracks(selectedQueue.id)}
+                          >
+                            <Shuffle size={13} /> Shuffle
+                          </button>
+                        </div>
+
+                        <div className="queue-track-list">
+                          {selectedQueue.trackPaths.length === 0 ? (
+                            <div className="queue-empty-drop">
+                              <ListPlus size={28} />
+                              <p>Drag & drop songs here or right-click any song to add to {selectedQueue.name}.</p>
+                            </div>
+                          ) : (
+                            selectedQueue.trackPaths.map((tp, idx) => {
+                              const tr = songByPath.get(tp);
+                              if (!tr) return null;
+                              return (
+                                <div
+                                  key={`${tp}_${idx}`}
+                                  className={`queue-track-item ${
+                                    activeTrack?.path === tr.path ? "current" : ""
+                                  }`}
+                                  onClick={() => playFromQueue(selectedQueue, idx)}
+                                >
+                                  <span className="queue-idx">{idx + 1}</span>
+                                  <div className="queue-track-info">
+                                    <div className="queue-track-name">{tr.name}</div>
+                                    <div className="queue-track-sub">{tr.folder}</div>
+                                  </div>
+                                  <button
+                                    className="queue-item-del"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      removeTrackFromQueue(selectedQueue.id, idx);
+                                    }}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </aside>
+                )}
               </div>
             )}
           </>
         )}
       </main>
+
+      {/* Right-Click Context Menu for Music Tracks */}
+      {contextMenu && (
+        <div
+          className="context-menu"
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="ctx-item"
+            onClick={() => {
+              playTrack(contextMenu.track);
+              setContextMenu(null);
+            }}
+          >
+            <Play size={14} /> Play Now
+          </button>
+
+          <div className="ctx-divider" />
+          <div className="ctx-label">Add to Queue</div>
+          {queues.map((q) => (
+            <button
+              key={q.id}
+              className="ctx-item"
+              onClick={() => {
+                addTrackToQueue(q.id, contextMenu.track.path);
+                setSelectedQueueId(q.id);
+                setQueuePanelOpen(true);
+                setContextMenu(null);
+              }}
+            >
+              <ListPlus size={14} /> {q.name}
+            </button>
+          ))}
+
+          {playlists.length > 0 && (
+            <>
+              <div className="ctx-divider" />
+              <div className="ctx-label">Add to Playlist</div>
+              {playlists.map((pl) => (
+                <button
+                  key={pl.id}
+                  className="ctx-item"
+                  onClick={() => {
+                    addTrackToPlaylist(pl.id, contextMenu.track.path);
+                    setContextMenu(null);
+                  }}
+                >
+                  <ListMusic size={14} /> {pl.name}
+                </button>
+              ))}
+            </>
+          )}
+
+          <div className="ctx-divider" />
+          <button
+            className="ctx-item"
+            onClick={() => {
+              handleLoadLrcFile(contextMenu.track);
+              setContextMenu(null);
+            }}
+          >
+            <Mic2 size={14} /> Load .LRC Lyrics
+          </button>
+          <button
+            className="ctx-item"
+            onClick={() => {
+              toggleLike(contextMenu.track.path);
+              setContextMenu(null);
+            }}
+          >
+            <Heart size={14} />{" "}
+            {likedPaths.includes(contextMenu.track.path) ? "Unlike Song" : "Like Song"}
+          </button>
+          <button
+            className="ctx-item danger"
+            onClick={() => {
+              handleRemoveTrackFromApp(contextMenu.track);
+              setContextMenu(null);
+            }}
+          >
+            <Trash2 size={14} /> Remove from App
+          </button>
+        </div>
+      )}
 
       {/* Custom In-App Confirm Modal */}
       {confirmModal && (
@@ -2337,7 +3031,34 @@ export default function App() {
                           <button
                             className="folder-remove-btn"
                             onClick={() => handleRemoveFolder(fp)}
-                            title="Remove folder from app"
+                            title="Remove folder from app (keeps files on PC)"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="settings-section-title" style={{ marginTop: 8 }}>
+                    Added Single Files ({singleFiles.length})
+                  </div>
+                  {singleFiles.length === 0 ? (
+                    <div className="folder-empty-card">
+                      <span>No individual video/song files added yet.</span>
+                    </div>
+                  ) : (
+                    <div className="folder-list">
+                      {singleFiles.map((fp) => (
+                        <div key={fp} className="folder-item">
+                          <FileAudio size={16} className="folder-item-icon" />
+                          <span className="folder-path" title={fp}>
+                            {fp}
+                          </span>
+                          <button
+                            className="folder-remove-btn"
+                            onClick={() => handleRemoveSingleFile(fp)}
+                            title="Remove file from app (keeps file on PC)"
                           >
                             <Trash2 size={15} />
                           </button>
@@ -2347,13 +3068,48 @@ export default function App() {
                   )}
 
                   <div className="settings-divider" />
-                  <div className="settings-section-title">General & Playback Behavior</div>
+                  <div className="settings-section-title">Cross-Mode Playback & Controls</div>
 
                   <div className="setting-row">
                     <div>
-                      <div className="setting-label">Auto-Pause on Mode Switch</div>
+                      <div className="setting-label">Show Music Controls in Video Mode</div>
                       <div className="setting-desc">
-                        Pause the active video or song when switching between Video & Music
+                        Keep the bottom music player bar visible when switching to Video
+                      </div>
+                    </div>
+                    <CapsuleToggle
+                      variant="universal"
+                      checked={settings.showMusicBarInVideoMode}
+                      onChange={() =>
+                        updateSetting("showMusicBarInVideoMode", !settings.showMusicBarInVideoMode)
+                      }
+                    />
+                  </div>
+
+                  <div className="setting-row">
+                    <div>
+                      <div className="setting-label">Show Video Popup in Music Mode</div>
+                      <div className="setting-desc">
+                        Show the floating video miniplayer when switching from Video to Music
+                      </div>
+                    </div>
+                    <CapsuleToggle
+                      variant="universal"
+                      checked={settings.showVideoPopupInMusicMode}
+                      onChange={() =>
+                        updateSetting(
+                          "showVideoPopupInMusicMode",
+                          !settings.showVideoPopupInMusicMode
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="setting-row">
+                    <div>
+                      <div className="setting-label">Auto-Pause Immediately on Mode Switch</div>
+                      <div className="setting-desc">
+                        When OFF, media keeps playing until you start playing in the other mode
                       </div>
                     </div>
                     <CapsuleToggle
@@ -2493,7 +3249,7 @@ export default function App() {
                   <div className="settings-divider" />
                   <div className="settings-actions-row">
                     <button className="danger-btn" onClick={handleClearFolders}>
-                      <Trash2 size={14} /> Clear All Folders
+                      <Trash2 size={14} /> Clear App Library
                     </button>
                     <button className="secondary-btn" onClick={handleResetSettings}>
                       <RotateCcw size={14} /> Reset Defaults
@@ -2688,6 +3444,23 @@ export default function App() {
 
                   <div className="setting-row">
                     <div>
+                      <div className="setting-label">Default Shuffle Scope</div>
+                      <div className="setting-desc">Shuffle only the selected folder/playlist or all music</div>
+                    </div>
+                    <select
+                      className="setting-select"
+                      value={settings.shuffleScope}
+                      onChange={(e) =>
+                        updateSetting("shuffleScope", e.target.value as ShuffleScope)
+                      }
+                    >
+                      <option value="current">Current Folder / Playlist</option>
+                      <option value="all">All Folders & Music</option>
+                    </select>
+                  </div>
+
+                  <div className="setting-row">
+                    <div>
                       <div className="setting-label">Auto-Play Next Song</div>
                       <div className="setting-desc">Continue playing the next track when one ends</div>
                     </div>
@@ -2717,7 +3490,7 @@ export default function App() {
                   <div className="setting-row">
                     <div>
                       <div className="setting-label">Show Audio Format Badges</div>
-                      <div className="setting-desc">Display FLAC / MP3 / WAV pills in the tracklist</div>
+                      <div className="setting-desc">Display FLAC / MP3 / MP4 AUDIO pills in the tracklist</div>
                     </div>
                     <CapsuleToggle
                       variant="music"
@@ -2754,15 +3527,17 @@ export default function App() {
         }}
       />
 
-      {activeTrack && (
+      {showBottomMusicBar && activeTrack && (
         <footer className="player-bar">
           <div className="player-left">
             <div className="mini-art">
-              <Music size={18} />
+              {activeTrack.kind === "video" ? <Film size={18} /> : <Music size={18} />}
             </div>
             <div className="mini-info">
               <div className="mini-title">{activeTrack.name}</div>
-              <div className="mini-sub">{activeTrack.folder}</div>
+              <div className="mini-sub">
+                {activeTrack.folder} • {activeTrack.ext} • {activeTrack.size_mb} MB
+              </div>
             </div>
           </div>
 
@@ -2771,6 +3546,7 @@ export default function App() {
               <button
                 className={`ctrl-btn ${shuffle ? "active" : ""}`}
                 onClick={() => setShuffle((s) => !s)}
+                title={shuffle ? "Shuffle ON" : "Shuffle OFF"}
               >
                 <Shuffle size={16} />
               </button>
@@ -2786,6 +3562,7 @@ export default function App() {
               <button
                 className={`ctrl-btn ${repeat ? "active" : ""}`}
                 onClick={() => setRepeat((r) => !r)}
+                title={repeat ? "Repeat ON" : "Repeat OFF"}
               >
                 <Repeat size={16} />
               </button>
@@ -2809,6 +3586,26 @@ export default function App() {
           </div>
 
           <div className="player-right">
+            <button
+              className={`ctrl-btn ${lyricsOpen ? "active" : ""}`}
+              title="Synced Lyrics (.lrc)"
+              onClick={() => {
+                setMode("music");
+                setLyricsOpen((o) => !o);
+              }}
+            >
+              <Mic2 size={18} />
+            </button>
+            <button
+              className={`ctrl-btn ${queuePanelOpen ? "active" : ""}`}
+              title="Queues"
+              onClick={() => {
+                setMode("music");
+                setQueuePanelOpen((o) => !o);
+              }}
+            >
+              <ListOrdered size={18} />
+            </button>
             <button className="ctrl-btn" onClick={() => setMuted((m) => !m)}>
               {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
             </button>
