@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { check, Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, FolderPlus,
@@ -1149,7 +1152,15 @@ export default function App() {
   const [compactMiniPlayer, setCompactMiniPlayer] = useState(false);
   const [compactAlwaysOnTop, setCompactAlwaysOnTop] = useState(true);
   const [mediaInfoModal, setMediaInfoModal] = useState<{ item: MediaFile; loading: boolean; info: MediaCodecInfo | null; error?: string } | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(pkg.version);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateBytes, setUpdateBytes] = useState<{ downloaded: number; total: number }>({ downloaded: 0, total: 0 });
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
+  const [updateErrorMessage, setUpdateErrorMessage] = useState<string | null>(null);
 
   // Direct Network / Stream URL (Ctrl+N)
   const [streamModalOpen, setStreamModalOpen] = useState(false);
@@ -1972,8 +1983,105 @@ export default function App() {
     }
   }, []);
 
+  const checkForUpdates = useCallback(async (silent: boolean) => {
+    if (IS_BROWSER_PREVIEW) {
+      if (!silent) {
+        setUpdateErrorMessage(null);
+        setUpdateCheckMessage(`Preview mode (v${appVersion}). In-app auto-updates run in the Windows desktop app.`);
+      }
+      return;
+    }
+    if (updateChecking || updateInstalling) return;
+    setUpdateChecking(true);
+    if (!silent) {
+      setUpdateErrorMessage(null);
+      setUpdateCheckMessage("Checking for updates...");
+    }
+    try {
+      const update = await check({ timeout: 15000 });
+      if (update) {
+        setAvailableUpdate((prev) => {
+          if (prev && prev.rid !== update.rid) prev.close().catch(() => {});
+          return update;
+        });
+        setUpdateBannerDismissed(false);
+        setUpdateErrorMessage(null);
+        setUpdateCheckMessage(`Update v${update.version} available (installed: v${update.currentVersion || appVersion}).`);
+      } else {
+        setAvailableUpdate((prev) => {
+          if (prev) prev.close().catch(() => {});
+          return null;
+        });
+        if (!silent) {
+          setUpdateErrorMessage(null);
+          setUpdateCheckMessage(`You're running the latest version (v${appVersion}).`);
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        setUpdateCheckMessage(null);
+        setUpdateErrorMessage(`Update check failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      setUpdateChecking(false);
+    }
+  }, [appVersion, updateChecking, updateInstalling]);
+
   const handleCheckForUpdates = useCallback(() => {
-    setUpdateCheckMessage((prev) => (prev ? null : "Check for Updates — Coming Soon"));
+    void checkForUpdates(false);
+  }, [checkForUpdates]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!availableUpdate || updateInstalling) return;
+    setUpdateInstalling(true);
+    setUpdateErrorMessage(null);
+    setUpdateProgressPct(0);
+    setUpdateBytes({ downloaded: 0, total: 0 });
+    setUpdateCheckMessage(`Downloading update v${availableUpdate.version}...`);
+
+    let totalLen = 0;
+    let downloadedLen = 0;
+    try {
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          totalLen = event.data.contentLength || 0;
+          downloadedLen = 0;
+          setUpdateBytes({ downloaded: 0, total: totalLen });
+          setUpdateProgressPct(0);
+        } else if (event.event === "Progress") {
+          downloadedLen += event.data.chunkLength || 0;
+          setUpdateBytes({ downloaded: downloadedLen, total: totalLen });
+          if (totalLen > 0) {
+            setUpdateProgressPct(Math.min(99, Math.round((downloadedLen / totalLen) * 100)));
+          }
+        } else if (event.event === "Finished") {
+          setUpdateProgressPct(100);
+          setUpdateCheckMessage(`Installing v${availableUpdate.version} & restarting...`);
+        }
+      });
+      await relaunch();
+    } catch (err) {
+      setUpdateInstalling(false);
+      setUpdateProgressPct(null);
+      setUpdateErrorMessage(`Update install failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [availableUpdate, updateInstalling]);
+
+  useEffect(() => {
+    if (IS_BROWSER_PREVIEW) return;
+    let alive = true;
+    getVersion()
+      .then((ver) => {
+        if (alive && ver) setAppVersion(ver);
+      })
+      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      if (alive) void checkForUpdates(true);
+    }, 2500);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const CREATOR_LINKS = [
@@ -12053,14 +12161,52 @@ export default function App() {
                   {renderCreatorLinksSection()}
 
                   <div className="setting-row assoc-setting-row">
-                    <div>
-                      <div className="setting-label">App Updates & About (v{pkg.version})</div>
-                      <div className="setting-desc">Offline desktop media player for video & music.</div>
+                    <div className="updates-setting-info">
+                      <div className="setting-label">App Updates &amp; About (v{appVersion})</div>
+                      <div className="setting-desc">Automatic signed GitHub updates &amp; offline desktop media player info.</div>
                       {updateCheckMessage && <div className="updates-status-pill">{updateCheckMessage}</div>}
+                      {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
+                      {availableUpdate && (
+                        <div className="updates-inline-card">
+                          <div className="updates-inline-head">
+                            <strong>New version ready: v{availableUpdate.version}</strong>
+                            <span>Current: v{availableUpdate.currentVersion || appVersion}</span>
+                          </div>
+                          {availableUpdate.body && <p className="updates-inline-notes">{availableUpdate.body}</p>}
+                          {updateInstalling && updateProgressPct !== null && (
+                            <div className="update-progress-wrap">
+                              <div className="update-progress-bar">
+                                <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                              </div>
+                              <div className="update-progress-meta">
+                                <span>{updateProgressPct}%</span>
+                                {updateBytes.total > 0 && (
+                                  <span>{(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} MB / {(updateBytes.total / (1024 * 1024)).toFixed(1)} MB</span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="assoc-actions">
-                      <button type="button" className="small-btn" onClick={handleCheckForUpdates}>
-                        <RefreshCw size={14} /> Check for Updates
+                      {availableUpdate && (
+                        <button
+                          type="button"
+                          className="primary-cta"
+                          disabled={updateInstalling}
+                          onClick={handleInstallUpdate}
+                        >
+                          <Upload size={14} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : `Update & Restart (v${availableUpdate.version})`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="small-btn"
+                        disabled={updateChecking || updateInstalling}
+                        onClick={handleCheckForUpdates}
+                      >
+                        <RefreshCw size={14} /> {updateChecking ? "Checking..." : "Check for Updates"}
                       </button>
                       <button type="button" className="secondary-btn" onClick={() => setSettingsTab("about")}>
                         <Info size={14} /> About VMP
@@ -13040,7 +13186,7 @@ export default function App() {
                     <div className="about-hero-info">
                       <div className="about-title-row">
                         <h3>VMP - Viper Media Player</h3>
-                        <span className="about-version-pill">v{pkg.version}</span>
+                        <span className="about-version-pill">v{appVersion}</span>
                       </div>
                       <p className="about-desc">
                         A fast, lightweight, strictly offline desktop media player for your local video and music libraries — featuring hardware media controls, studio-grade WebAudio EQ &amp; 200% boost, FFmpeg/FFprobe codec support, smart collections, A-B looping, timestamps, and Windows desktop integration with zero telemetry.
@@ -13054,14 +13200,45 @@ export default function App() {
                   </div>
 
                   <div className="setting-row assoc-setting-row">
-                    <div>
+                    <div className="updates-setting-info">
                       <div className="setting-label">Software Updates</div>
-                      <div className="setting-desc">Current installed build: v{pkg.version}</div>
+                      <div className="setting-desc">Current installed build: v{appVersion}</div>
                       {updateCheckMessage && <div className="updates-status-pill">{updateCheckMessage}</div>}
+                      {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
+                      {updateInstalling && updateProgressPct !== null && (
+                        <div className="update-progress-wrap">
+                          <div className="update-progress-bar">
+                            <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                          </div>
+                          <div className="update-progress-meta">
+                            <span>{updateProgressPct}%</span>
+                            {updateBytes.total > 0 && (
+                              <span>{(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} MB / {(updateBytes.total / (1024 * 1024)).toFixed(1)} MB</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <button type="button" className="small-btn" onClick={handleCheckForUpdates}>
-                      <RefreshCw size={14} /> Check for Updates
-                    </button>
+                    <div className="assoc-actions">
+                      {availableUpdate && (
+                        <button
+                          type="button"
+                          className="primary-cta"
+                          disabled={updateInstalling}
+                          onClick={handleInstallUpdate}
+                        >
+                          <Upload size={14} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : `Update & Restart (v${availableUpdate.version})`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="small-btn"
+                        disabled={updateChecking || updateInstalling}
+                        onClick={handleCheckForUpdates}
+                      >
+                        <RefreshCw size={14} /> {updateChecking ? "Checking..." : "Check for Updates"}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="settings-divider" />
@@ -14408,6 +14585,66 @@ export default function App() {
           <div className="queue-toast-text">
             <strong>{queueToast.title}</strong>
             <span>{queueToast.subtitle}</span>
+          </div>
+        </div>
+      )}
+
+      {availableUpdate && !updateBannerDismissed && !compactMiniPlayer && (
+        <div className="update-toast-card" role="status" aria-live="polite">
+          <div className="update-toast-head">
+            <div className="update-toast-title-wrap">
+              <RefreshCw size={15} className={updateInstalling ? "spin-icon" : ""} />
+              <div>
+                <div className="update-toast-title">VMP Update Available — v{availableUpdate.version}</div>
+                <div className="update-toast-ver">Installed: v{availableUpdate.currentVersion || appVersion}</div>
+              </div>
+            </div>
+            {!updateInstalling && (
+              <button
+                type="button"
+                className="save-toast-close-btn"
+                title="Remind me later"
+                onClick={() => setUpdateBannerDismissed(true)}
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
+          {availableUpdate.body && (
+            <div className="update-toast-notes">{availableUpdate.body}</div>
+          )}
+          {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
+          {updateInstalling && updateProgressPct !== null && (
+            <div className="update-progress-wrap">
+              <div className="update-progress-bar">
+                <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+              </div>
+              <div className="update-progress-meta">
+                <span>Downloading &amp; preparing install... {updateProgressPct}%</span>
+                {updateBytes.total > 0 && (
+                  <span>{(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} / {(updateBytes.total / (1024 * 1024)).toFixed(1)} MB</span>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="update-toast-actions">
+            <button
+              type="button"
+              className="primary-cta"
+              disabled={updateInstalling}
+              onClick={handleInstallUpdate}
+            >
+              <Upload size={14} /> {updateInstalling ? `Installing (${updateProgressPct ?? 0}%)...` : "Update & Restart"}
+            </button>
+            {!updateInstalling && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => setUpdateBannerDismissed(true)}
+              >
+                Later
+              </button>
+            )}
           </div>
         </div>
       )}

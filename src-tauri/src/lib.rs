@@ -1743,6 +1743,8 @@ pub fn run() {
         .manage(windows_state::WindowStateManager::default())
         .manage(windows_watcher::FolderWatcherState::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             windows_state::handle_window_event(window, event);
             windows_tray::handle_window_event(window, event);

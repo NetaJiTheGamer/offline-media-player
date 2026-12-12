@@ -26,6 +26,39 @@ pub struct TrayMenuState {
     pub next: MenuItem<Wry>,
 }
 
+#[cfg(windows)]
+fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded: bool) {
+    // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DEFAULT = 0, DWMWCP_ROUND = 2
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DEFAULT: u32 = 0;
+    const DWMWCP_ROUND: u32 = 2;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const u32,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    if let Ok(hwnd) = win.hwnd() {
+        let pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const u32,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_window_corner_preference(_win: &tauri::WebviewWindow, _rounded: bool) {}
+
 fn show_and_focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -295,6 +328,7 @@ pub fn set_compact_miniplayer(
             let _ = win.unmaximize();
         }
         let _ = win.set_decorations(false);
+        apply_window_corner_preference(&win, true);
         let (target_w, target_h) = if media_kind == "video" {
             (440.0, 268.0)
         } else {
@@ -322,6 +356,7 @@ pub fn set_compact_miniplayer(
     } else {
         let _ = win.set_always_on_top(false);
         let _ = win.set_decorations(true);
+        apply_window_corner_preference(&win, false);
         let _ = win.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
 
         if let Some(ref state_mgr) = mgr {

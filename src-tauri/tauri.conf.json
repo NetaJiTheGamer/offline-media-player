@@ -31,6 +31,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
+    "publisher": "DEVIGNEEL",
+    "copyright": "Copyright © 2026 VMP - Viper Media Player",
+    "category": "Video",
+    "shortDescription": "VMP - Viper Media Player (Offline Video & Music Player)",
+    "longDescription": "Modern offline desktop media player for video and music with DSP equalizer, synced lyrics, dual subtitles, and Windows integration.",
     "resources": [
       "resources/*"
     ],
@@ -41,6 +47,18 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "uninstallerHeaderImage": "icons/nsis-header.bmp",
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "displayLanguageSelector": false
+      }
+    },
     "fileAssociations": [
       {
         "ext": ["mp4", "webm", "mkv", "mov", "m4v", "avi", "flv", "wmv", "ts", "m2ts", "3gp", "ogv", "mpg", "mpeg", "vob", "rmvb"],
@@ -55,5 +73,16 @@
         "role": "Viewer"
       }
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_PUBLIC_KEY",
+      "endpoints": [
+        "https://github.com/YOUR_GITHUB_USERNAME/YOUR_REPO_NAME/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
