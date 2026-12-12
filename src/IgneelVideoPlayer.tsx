@@ -1993,6 +1993,7 @@ export default function IgneelVideoPlayer({
                 key={`p_${activeSubUrl}`}
                 kind="subtitles"
                 src={activeSubUrl}
+                default
                 onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
               />
             )}
@@ -2002,6 +2003,7 @@ export default function IgneelVideoPlayer({
                 key={`s_${secondarySubUrl}`}
                 kind="subtitles"
                 src={secondarySubUrl}
+                default
                 onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
               />
             )}
@@ -2377,6 +2379,21 @@ export default function IgneelVideoPlayer({
                     <span className="ytp-time-sep">/</span>
                     <span className="ytp-time-dur">{formatTime(duration)}</span>
                   </div>
+                  {!isMiniplayer && activeChapter && (
+                    <button
+                      type="button"
+                      className="ytp-time-chapter-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const sec = containerRef.current?.parentElement?.querySelector(".chapters-section");
+                        sec?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                      }}
+                      title={`Chapter: ${activeChapter.title} (Click to view all chapters)`}
+                    >
+                      <span>• {activeChapter.title}</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
                 </div>
 
                 <div className="ytp-right-cluster">
@@ -3345,7 +3362,7 @@ export default function IgneelVideoPlayer({
             {chapters.map((c) => (
               <div key={c.id} className={`chapter-card ${activeChapter?.id === c.id ? "active" : ""}`} onClick={() => seekTo(c.start)}>
                 <div className="chapter-thumb">
-                  {c.thumb ? <img src={c.thumb.startsWith("http") || c.thumb.startsWith("data:") ? c.thumb : convertFileSrc(c.thumb)} alt={c.title} /> : <div className="chapter-thumb-fallback">#{c.id + 1}</div>}
+                  {c.thumb ? <img src={c.thumb.startsWith("http") || c.thumb.startsWith("data:") || c.thumb.startsWith("asset:") ? c.thumb : convertFileSrc(c.thumb)} alt={c.title} /> : <div className="chapter-thumb-fallback">#{c.id + 1}</div>}
                   <span className="chapter-range">{formatTime(c.start)} → {formatTime(c.end)}</span>
                 </div>
                 <div className="chapter-title">{c.title}</div>

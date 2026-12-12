@@ -60,8 +60,6 @@ import {
   AUDIO_VISUALIZER_OPTIONS,
 } from "./AudioVisualizer";
 import {
-  DiskFolderNode,
-  buildDiskFolderTrees,
   collectDiskDirCrumbs,
   getParentDiskDir,
   isPathInsideDir,
@@ -861,7 +859,6 @@ export default function App() {
   const DEFAULT_SIDEBAR_SECTION_ORDER = [
     "library",
     "playlists",
-    "diskTree",
     "folder:mixed",
     "folder:music",
     "folder:video",
@@ -875,8 +872,9 @@ export default function App() {
     try {
       const saved = JSON.parse(localStorage.getItem("vmp_music_sidebar_order") || "null");
       if (Array.isArray(saved) && saved.length > 0) {
-        const missing = DEFAULT_SIDEBAR_SECTION_ORDER.filter((k) => !saved.includes(k));
-        return [...saved.filter((k): k is string => typeof k === "string"), ...missing];
+        const cleaned = saved.filter((k): k is string => typeof k === "string" && k !== "diskTree");
+        const missing = DEFAULT_SIDEBAR_SECTION_ORDER.filter((k) => !cleaned.includes(k));
+        return [...cleaned, ...missing];
       }
     } catch {}
     return DEFAULT_SIDEBAR_SECTION_ORDER;
@@ -933,7 +931,6 @@ export default function App() {
   const musicVolumeRef = useRef(0.85);
   const [manualVideoQueue, setManualVideoQueue] = useState<MediaFile[]>([]);
   const [activeDiskDirPath, setActiveDiskDirPath] = useState<string | null>(null);
-  const [expandedTreePaths, setExpandedTreePaths] = useState<Record<string, boolean>>({});
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>(() => [
     {
       id: "tab_main",
@@ -1159,6 +1156,8 @@ export default function App() {
   const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
   const [updateBytes, setUpdateBytes] = useState<{ downloaded: number; total: number }>({ downloaded: 0, total: 0 });
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const [updateStatusKind, setUpdateStatusKind] = useState<"checking" | "up_to_date" | "available" | "error" | null>(null);
   const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
   const [updateErrorMessage, setUpdateErrorMessage] = useState<string | null>(null);
 
@@ -1445,6 +1444,7 @@ export default function App() {
         if (confirmModal) { setConfirmModal(null); return; }
         if (metaEditorModal && !metaEditorModal.saving) { setMetaEditorModal(null); return; }
         if (tagPickerFor) { setTagPickerFor(null); return; }
+        if (updateDialogOpen && !updateInstalling) { setUpdateDialogOpen(false); return; }
         if (mediaInfoModal) { setMediaInfoModal(null); return; }
         if (jumpModalOpen) { setJumpModalOpen(false); return; }
         if (trimModalOpen && !trimRunning) { setTrimModalOpen(false); return; }
@@ -1987,7 +1987,8 @@ export default function App() {
     if (IS_BROWSER_PREVIEW) {
       if (!silent) {
         setUpdateErrorMessage(null);
-        setUpdateCheckMessage(`Preview mode (v${appVersion}). In-app auto-updates run in the Windows desktop app.`);
+        setUpdateStatusKind("up_to_date");
+        setUpdateCheckMessage(`Preview mode (v${appVersion}). App is up to date (live updater runs in Windows build).`);
       }
       return;
     }
@@ -1995,6 +1996,7 @@ export default function App() {
     setUpdateChecking(true);
     if (!silent) {
       setUpdateErrorMessage(null);
+      setUpdateStatusKind("checking");
       setUpdateCheckMessage("Checking for updates...");
     }
     try {
@@ -2005,22 +2007,27 @@ export default function App() {
           return update;
         });
         setUpdateBannerDismissed(false);
+        setUpdateDialogOpen(true);
         setUpdateErrorMessage(null);
-        setUpdateCheckMessage(`Update v${update.version} available (installed: v${update.currentVersion || appVersion}).`);
+        setUpdateStatusKind("available");
+        setUpdateCheckMessage(`Update v${update.version} is available (installed: v${update.currentVersion || appVersion}).`);
       } else {
         setAvailableUpdate((prev) => {
           if (prev) prev.close().catch(() => {});
           return null;
         });
+        setUpdateDialogOpen(false);
         if (!silent) {
           setUpdateErrorMessage(null);
-          setUpdateCheckMessage(`You're running the latest version (v${appVersion}).`);
+          setUpdateStatusKind("up_to_date");
+          setUpdateCheckMessage(`You're up to date — running the latest version (v${appVersion}).`);
         }
       }
     } catch (err) {
       if (!silent) {
         setUpdateCheckMessage(null);
-        setUpdateErrorMessage(`Update check failed: ${err instanceof Error ? err.message : String(err)}`);
+        setUpdateStatusKind("error");
+        setUpdateErrorMessage(`Unable to check for updates: ${err instanceof Error ? err.message : String(err)}`);
       }
     } finally {
       setUpdateChecking(false);
@@ -2063,6 +2070,7 @@ export default function App() {
     } catch (err) {
       setUpdateInstalling(false);
       setUpdateProgressPct(null);
+      setUpdateStatusKind("error");
       setUpdateErrorMessage(`Update install failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, [availableUpdate, updateInstalling]);
@@ -3291,8 +3299,6 @@ export default function App() {
   );
   const audioOnlyItems = useMemo(() => files.filter((f) => f.kind === "audio"), [files]);
   const videoOnlyItems = useMemo(() => files.filter((f) => f.kind === "video"), [files]);
-  const videoDiskFolderTrees = useMemo(() => buildDiskFolderTrees(folders, videoOnlyItems), [folders, videoOnlyItems]);
-  const musicDiskFolderTrees = useMemo(() => buildDiskFolderTrees(folders, allSongs), [folders, allSongs]);
   const songByPath = useMemo(() => { const map = new Map<string, MediaFile>(); allSongs.forEach((s) => map.set(s.path, s)); return map; }, [allSongs]);
   const musicFolders = useMemo(() => {
     const names = new Set<string>(allSongs.map((s) => s.folder));
@@ -3600,13 +3606,6 @@ export default function App() {
     setManualVideoQueue(snap.manualVideoQueue);
     showQueueToast("Undone (Ctrl+Z)", snap.label);
   }, [showQueueToast]);
-
-  const toggleTreeExpanded = useCallback((key: string, defaultOpen = false) => {
-    setExpandedTreePaths((prev) => {
-      const cur = prev[key] ?? defaultOpen;
-      return { ...prev, [key]: !cur };
-    });
-  }, []);
 
   const openWorkspaceTab = useCallback(
     (seed?: Partial<Omit<WorkspaceTab, "id">>) => {
@@ -5812,125 +5811,6 @@ export default function App() {
     newTab: () => openWorkspaceTab(),
     closeActiveTab: () => closeWorkspaceTab(activeWorkspaceTabId),
   };
-
-  const renderDiskTreeNodes = (
-    nodes: DiskFolderNode[],
-    targetMode: "video" | "music",
-    depth = 0
-  ): React.ReactNode =>
-    nodes.map((node) => {
-      const treeKey = `disk:${targetMode}:${node.path}`;
-      const hasChildren = node.children.length > 0;
-      const isExpanded = expandedTreePaths[treeKey] ?? (depth === 0 && hasChildren);
-      const isActive =
-        targetMode === "video"
-          ? Boolean(activeDiskDirPath && normalizeFsPath(activeDiskDirPath).toLowerCase() === node.path.toLowerCase())
-          : musicFilter.startsWith("DIR:") &&
-            normalizeFsPath(musicFilter.slice(4)).toLowerCase() === node.path.toLowerCase();
-      const count = targetMode === "video" ? node.videoCount : node.totalCount;
-      return (
-        <div key={treeKey} className="tree-branch">
-          <div
-            className={`tree-node-row ${isActive ? "active" : ""}`}
-            style={{ paddingLeft: `${8 + depth * 14}px` }}
-            title={`${node.path} (${count} items)`}
-            onClick={() => {
-              if (targetMode === "video") {
-                setActiveUsbDrive(null);
-                setSmartVideoFilter(null);
-                setActiveDiskDirPath(node.path);
-              } else {
-                closeUsbDrive();
-                setMusicFilter(`DIR:${node.path}`);
-              }
-            }}
-            {...getMiddleClickProps(() => {
-              const matched = files.filter(
-                (f) => (targetMode === "music" || f.kind === "video") && isPathInsideDir(f.path, node.path)
-              );
-              enqueueViaMiddleClick(matched, node.name, targetMode);
-            })}
-          >
-            {hasChildren ? (
-              <button
-                type="button"
-                className="tree-caret-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleTreeExpanded(treeKey, depth === 0 && hasChildren);
-                }}
-                title={isExpanded ? "Collapse subfolders" : "Expand subfolders"}
-              >
-                {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              </button>
-            ) : (
-              <span className="tree-caret-spacer" />
-            )}
-            <Folder size={14} className="tree-folder-ico" />
-            <span className="tree-node-label">{node.name}</span>
-            <span className="tree-node-count">{count}</span>
-          </div>
-          {hasChildren && isExpanded && (
-            <div className="tree-children">
-              {renderDiskTreeNodes(node.children, targetMode, depth + 1)}
-            </div>
-          )}
-        </div>
-      );
-    });
-
-  const renderAppFolderTreeNodes = (
-    list: AppFolder[],
-    ancestorIds: string[] = [],
-    depth = 0
-  ): React.ReactNode =>
-    list.map((fld) => {
-      const pathIds = [...ancestorIds, fld.id];
-      const treeKey = `vapp:${fld.id}`;
-      const hasChildren = fld.subfolders.length > 0;
-      const isExpanded = expandedTreePaths[treeKey] ?? false;
-      const isActive =
-        !activeDiskDirPath &&
-        currentFolderPath.length === pathIds.length &&
-        currentFolderPath[currentFolderPath.length - 1] === fld.id;
-      return (
-        <div key={treeKey} className="tree-branch">
-          <div
-            className={`tree-node-row ${isActive ? "active" : ""}`}
-            style={{ paddingLeft: `${8 + depth * 14}px` }}
-            title={`${fld.name} (${fld.videos.length} videos)`}
-            onClick={() => navigateVideoFolder(pathIds)}
-            {...getMiddleClickProps(() =>
-              enqueueViaMiddleClick(collectAppFolderVideos(fld), fld.name, "video")
-            )}
-          >
-            {hasChildren ? (
-              <button
-                type="button"
-                className="tree-caret-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleTreeExpanded(treeKey, false);
-                }}
-                title={isExpanded ? "Collapse subfolders" : "Expand subfolders"}
-              >
-                {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              </button>
-            ) : (
-              <span className="tree-caret-spacer" />
-            )}
-            <Folder size={14} className="tree-folder-ico" />
-            <span className="tree-node-label">{fld.name}</span>
-            <span className="tree-node-count">{fld.videos.length}</span>
-          </div>
-          {hasChildren && isExpanded && (
-            <div className="tree-children">
-              {renderAppFolderTreeNodes(fld.subfolders, pathIds, depth + 1)}
-            </div>
-          )}
-        </div>
-      );
-    });
 
   const ensureTrackAnalysis = useCallback(
     (track: MediaFile | null | undefined) => {
@@ -8142,7 +8022,14 @@ export default function App() {
               <span className="toggle-label">Music</span>
             </button>
           </div>
-          <button className={`settings-gear-btn ${settingsModalOpen ? "active" : ""}`} onClick={() => setSettingsModalOpen(true)} title="Settings"><Settings size={18} /></button>
+          <button
+            className={`settings-gear-btn ${settingsModalOpen ? "active" : ""}`}
+            onClick={() => setSettingsModalOpen(true)}
+            title={availableUpdate ? `Settings • Update v${availableUpdate.version} available` : "Settings"}
+          >
+            <Settings size={18} />
+            {availableUpdate && <span className="update-yellow-dot" aria-label="Update available" />}
+          </button>
         </div>
       </header>
       )}
@@ -8153,6 +8040,35 @@ export default function App() {
       >
         {!compactMiniPlayer && !showFullWatchPage && !scanning && (
           <div className="workspace-tabs-bar" role="tablist" aria-label="Workspace tabs">
+            <div className="explorer-nav-btns workspace-nav-btns">
+              <button
+                type="button"
+                className="nav-history-btn"
+                disabled={mode === "video" ? !canVideoBack : !canMusicBack}
+                onClick={mode === "video" ? handleVideoBack : handleMusicBack}
+                title="Back (Alt+Left)"
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <button
+                type="button"
+                className="nav-history-btn"
+                disabled={mode === "video" ? !canVideoForward : !canMusicForward}
+                onClick={mode === "video" ? handleVideoForward : handleMusicForward}
+                title="Forward (Alt+Right)"
+              >
+                <ArrowRight size={14} />
+              </button>
+              <button
+                type="button"
+                className="nav-history-btn"
+                disabled={mode === "video" ? !canVideoUp : !canMusicUp}
+                onClick={mode === "video" ? handleVideoUp : handleMusicUp}
+                title={mode === "video" ? "Up one level (Alt+Up)" : "Up to All Media (Alt+Up)"}
+              >
+                <ArrowUp size={14} />
+              </button>
+            </div>
             <div className="workspace-tabs-scroll">
               {workspaceTabs.map((tab) => {
                 const isActive = tab.id === activeWorkspaceTabId;
@@ -8576,25 +8492,134 @@ export default function App() {
             {!compactMiniPlayer && mode === "video" && !showFullWatchPage && (
               <div className="video-library-shell">
                 <aside className={`video-recent-sidebar ${videoRecentOpen ? "open" : "collapsed"}`}>
-                  {!videoRecentOpen ? (
+                  <div className="sidebar-lib-header">
                     <button
                       type="button"
-                      className="video-recent-rail-toggle"
-                      onClick={() => setVideoRecentOpen(true)}
-                      title="Expand Recently Watched menu"
+                      className="sidebar-collapse-btn"
+                      onClick={() => setVideoRecentOpen((o) => !o)}
+                      title={videoRecentOpen ? "Collapse Library & History sidebar" : "Expand Library & History sidebar"}
                     >
-                      <PanelLeftOpen size={16} />
-                      <span className="rail-badge">{recentWatch.length}</span>
-                      <span className="rail-label">Recent</span>
+                      {videoRecentOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+                      {videoRecentOpen && <span>Library &amp; History</span>}
                     </button>
+                    {videoRecentOpen && (
+                      <div className="sidebar-lib-header-actions">
+                        <button type="button" className="sidebar-add-btn" onClick={() => handleAddMediaFiles("video")} title="Add Video File"><FilePlus size={13} /></button>
+                        <button type="button" className="sidebar-add-btn" onClick={handleAddFolder} title="Add Folder"><FolderPlus size={13} /></button>
+                      </div>
+                    )}
+                  </div>
+
+                  {!videoRecentOpen ? (
+                    <div className="video-collapsed-rail">
+                      <button
+                        type="button"
+                        className={`sidebar-item ${currentFolderPath.length === 0 && !smartVideoFilter && !onlyStarred && !activeUsbDrive ? "active" : ""}`}
+                        onClick={() => { setOnlyStarred(false); navigateVideoFolder([]); }}
+                        title="All Videos"
+                      >
+                        <Film size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`sidebar-item ${onlyStarred ? "active" : ""}`}
+                        onClick={() => { setSmartVideoFilter(null); setOnlyStarred((s) => !s); }}
+                        title="Starred / Favorites"
+                      >
+                        <Star size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`sidebar-item ${smartVideoFilter === "recent_added" ? "active" : ""}`}
+                        onClick={() => setSmartVideoFilter((cur) => (cur === "recent_added" ? null : "recent_added"))}
+                        title="Recently Added"
+                      >
+                        <Clock size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`sidebar-item ${smartVideoFilter === "most_played" ? "active" : ""}`}
+                        onClick={() => setSmartVideoFilter((cur) => (cur === "most_played" ? null : "most_played"))}
+                        title="Most Played"
+                      >
+                        <Flame size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`sidebar-item ${smartVideoFilter === "unwatched" ? "active" : ""}`}
+                        onClick={() => setSmartVideoFilter((cur) => (cur === "unwatched" ? null : "unwatched"))}
+                        title="Unwatched Videos"
+                      >
+                        <EyeOff size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="sidebar-item"
+                        onClick={() => setVideoRecentOpen(true)}
+                        title={`Recently Watched History (${recentWatch.length})`}
+                      >
+                        <History size={16} />
+                      </button>
+                    </div>
                   ) : (
-                    <>
-                      <div className="video-recent-sidebar-header">
-                        <div className="video-recent-sidebar-title">
-                          <PanelLeftOpen size={15} />
-                          <span>Library &amp; History</span>
-                        </div>
-                        <div className="video-recent-sidebar-btns">
+                    <div className="video-recent-sidebar-list">
+                      <div className="sidebar-section video-lib-section">
+                        <div className="sidebar-label">YOUR LIBRARY</div>
+                        <button
+                          type="button"
+                          className={`sidebar-item ${currentFolderPath.length === 0 && !smartVideoFilter && !onlyStarred && !activeUsbDrive ? "active" : ""}`}
+                          onClick={() => { setOnlyStarred(false); navigateVideoFolder([]); }}
+                        >
+                          <Film size={16} />
+                          <span>All Videos</span>
+                          <span className="sidebar-count">{videoOnlyItems.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-item ${onlyStarred ? "active" : ""}`}
+                          onClick={() => { setSmartVideoFilter(null); setOnlyStarred((s) => !s); }}
+                        >
+                          <Star size={16} />
+                          <span>Starred / Favorites</span>
+                          <span className="sidebar-count">{starredIds.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-item ${smartVideoFilter === "recent_added" ? "active" : ""}`}
+                          onClick={() => setSmartVideoFilter((cur) => (cur === "recent_added" ? null : "recent_added"))}
+                        >
+                          <Clock size={16} />
+                          <span>Recently Added</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-item ${smartVideoFilter === "most_played" ? "active" : ""}`}
+                          onClick={() => setSmartVideoFilter((cur) => (cur === "most_played" ? null : "most_played"))}
+                        >
+                          <Flame size={16} />
+                          <span>Most Played</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-item ${smartVideoFilter === "unwatched" ? "active" : ""}`}
+                          onClick={() => setSmartVideoFilter((cur) => (cur === "unwatched" ? null : "unwatched"))}
+                        >
+                          <EyeOff size={16} />
+                          <span>Unwatched Videos</span>
+                        </button>
+                        <button type="button" className="sidebar-item" onClick={() => handleAddMediaFiles("video")}>
+                          <FilePlus size={16} />
+                          <span>Add Video File</span>
+                        </button>
+                        <button type="button" className="sidebar-item" onClick={handleAddFolder}>
+                          <FolderPlus size={16} />
+                          <span>Add Folder</span>
+                        </button>
+                      </div>
+
+                      <div className="sidebar-section video-history-section">
+                        <div className="sidebar-label-row">
+                          <span className="video-history-label"><History size={13} /> HISTORY ({recentWatch.length})</span>
                           {recentWatch.length > 0 && (
                             <button
                               type="button"
@@ -8611,80 +8636,49 @@ export default function App() {
                               Clear
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="sidebar-collapse-btn"
-                            onClick={() => setVideoRecentOpen(false)}
-                            title="Collapse Left Menu"
-                          >
-                            <PanelLeftClose size={16} />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="video-recent-sidebar-list">
-                        {(videoDiskFolderTrees.length > 0 || appFolders.length > 0) && (
-                          <div className="video-tree-section">
-                            <button
-                              type="button"
-                              className="video-tree-section-head"
-                              onClick={() => toggleTreeExpanded("sec:videoTree", true)}
-                            >
-                              {(expandedTreePaths["sec:videoTree"] ?? true) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                              <Folder size={13} />
-                              <span>Folder Hierarchy</span>
-                            </button>
-                            {(expandedTreePaths["sec:videoTree"] ?? true) && (
-                              <div className="sidebar-tree-list">
-                                {appFolders.length > 0 && renderAppFolderTreeNodes(appFolders)}
-                                {videoDiskFolderTrees.length > 0 && renderDiskTreeNodes(videoDiskFolderTrees, "video")}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        <div className="video-tree-section-title">
-                          <History size={13} />
-                          <span>Recently Watched ({recentWatch.length})</span>
                         </div>
                         {!settings.showRecentWatch ? (
-                          <div className="sidebar-empty-hint">Recently Watched display is disabled in Settings.</div>
+                          <div className="sidebar-empty-hint">Recently Watched is disabled in Video Settings.</div>
                         ) : recentWatch.length === 0 ? (
                           <div className="sidebar-empty-hint">No recently watched videos yet.</div>
                         ) : (
-                          recentWatch.map((v) => {
-                            const res = resumePositions[v.path];
-                            const resPct = res && res.duration > 0 ? Math.min(100, (res.position / res.duration) * 100) : 0;
-                            const isStarred = starredIds.includes(v.path);
-                            return (
-                              <div
-                                key={v.path}
-                                className="recent-card sidebar-recent-card"
-                                onClick={() => playVideo(v)}
-                                onMouseEnter={() => startVideoHoverPreview(v)}
-                                onMouseLeave={() => stopVideoHoverPreview(v.path)}
-                                {...getMiddleClickProps(() => enqueueViaMiddleClick([v], undefined, "video"))}
-                              >
-                                <div className="recent-thumb">
-                                  {thumbnails[v.path] ? <img src={thumbnails[v.path]} alt={v.name} /> : <div className="thumb-placeholder"><Film size={18} /></div>}
-                                  {renderVideoPreviewOverlay(v)}
-                                  <span className="ext-tag">{v.ext}</span>
-                                  <div className="card-hover-actions" onClick={(e) => e.stopPropagation()}>
-                                    <button className={isStarred ? "starred" : ""} title="Star video" onClick={() => toggleStar(v.path)}><Star size={12} fill={isStarred ? "currentColor" : "none"} /></button>
-                                    <button title="Assign tags" onClick={() => setTagPickerFor({ id: v.path, name: v.name })}><Tag size={12} /></button>
+                          <div className="video-history-cards">
+                            {recentWatch.map((v) => {
+                              const res = resumePositions[v.path];
+                              const resPct = res && res.duration > 0 ? Math.min(100, (res.position / res.duration) * 100) : 0;
+                              const isStarred = starredIds.includes(v.path);
+                              return (
+                                <div
+                                  key={v.path}
+                                  className="recent-card sidebar-recent-card"
+                                  onClick={() => playVideo(v)}
+                                  onMouseEnter={() => startVideoHoverPreview(v)}
+                                  onMouseLeave={() => stopVideoHoverPreview(v.path)}
+                                  {...getMiddleClickProps(() => enqueueViaMiddleClick([v], undefined, "video"))}
+                                >
+                                  <div className="recent-thumb">
+                                    {thumbnails[v.path] ? <img src={thumbnails[v.path]} alt={v.name} /> : <div className="thumb-placeholder"><Film size={18} /></div>}
+                                    {renderVideoPreviewOverlay(v)}
+                                    <span className="ext-tag">{v.ext}</span>
+                                    <div className="card-hover-actions" onClick={(e) => e.stopPropagation()}>
+                                      <button className={isStarred ? "starred" : ""} title="Star video" onClick={() => toggleStar(v.path)}><Star size={12} fill={isStarred ? "currentColor" : "none"} /></button>
+                                      <button title="Assign tags" onClick={() => setTagPickerFor({ id: v.path, name: v.name })}><Tag size={12} /></button>
+                                    </div>
+                                    {resPct > 0 && (
+                                      <>
+                                        <span className="resume-pill">{formatTime(res.position)}</span>
+                                        <div className="thumb-resume-bar"><div className="thumb-resume-fill" style={{ width: `${resPct}%` }} /></div>
+                                      </>
+                                    )}
                                   </div>
-                                  {resPct > 0 && (
-                                    <>
-                                      <span className="resume-pill">{formatTime(res.position)}</span>
-                                      <div className="thumb-resume-bar"><div className="thumb-resume-fill" style={{ width: `${resPct}%` }} /></div>
-                                    </>
-                                  )}
+                                  <div className="recent-name" title={v.name}>{v.name}</div>
                                 </div>
-                                <div className="recent-name" title={v.name}>{v.name}</div>
-                              </div>
-                            );
-                          })
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-                    </>
+                    </div>
                   )}
                 </aside>
 
@@ -8692,35 +8686,6 @@ export default function App() {
 
                 <div className="folder-toolbar">
                   <div className="breadcrumbs-nav-group">
-                    <div className="explorer-nav-btns">
-                      <button
-                        type="button"
-                        className="nav-history-btn"
-                        disabled={!canVideoBack}
-                        onClick={handleVideoBack}
-                        title="Back (Alt+Left)"
-                      >
-                        <ArrowLeft size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="nav-history-btn"
-                        disabled={!canVideoForward}
-                        onClick={handleVideoForward}
-                        title="Forward (Alt+Right)"
-                      >
-                        <ArrowRight size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="nav-history-btn"
-                        disabled={!canVideoUp}
-                        onClick={handleVideoUp}
-                        title="Up one level (Alt+Up)"
-                      >
-                        <ArrowUp size={14} />
-                      </button>
-                    </div>
                     <div className="breadcrumbs">
                       <button
                         className={`crumb-btn ${currentFolderPath.length === 0 && !activeDiskDirPath && !activeUsbDrive && !smartVideoFilter ? "active" : ""}`}
@@ -9688,20 +9653,6 @@ export default function App() {
                   );
                 }
 
-                if (sectionKey === "diskTree" && musicDiskFolderTrees.length > 0 && showGroup(["folders", "collections"])) {
-                  return wrapDraggableSection(
-                    "diskTree",
-                    <>
-                      {renderSectionDropdown("diskTree", "SUBFOLDER TREE", undefined, true)}
-                      {isSectionOpen("diskTree") && !musicSidebarCollapsed && (
-                        <div className="sidebar-tree-list">
-                          {renderDiskTreeNodes(musicDiskFolderTrees, "music")}
-                        </div>
-                      )}
-                    </>
-                  );
-                }
-
                 if (sectionKey === "folder:mixed" || sectionKey === "folder:music" || sectionKey === "folder:video") {
                   const grp =
                     sectionKey === "folder:music"
@@ -10328,35 +10279,6 @@ export default function App() {
                     <>
                       <div className="music-nav-bar">
                         <div className="breadcrumbs-nav-group">
-                          <div className="explorer-nav-btns">
-                            <button
-                              type="button"
-                              className="nav-history-btn"
-                              disabled={!canMusicBack}
-                              onClick={handleMusicBack}
-                              title="Back (Alt+Left)"
-                            >
-                              <ArrowLeft size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="nav-history-btn"
-                              disabled={!canMusicForward}
-                              onClick={handleMusicForward}
-                              title="Forward (Alt+Right)"
-                            >
-                              <ArrowRight size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="nav-history-btn"
-                              disabled={!canMusicUp}
-                              onClick={handleMusicUp}
-                              title="Up to All Media (Alt+Up)"
-                            >
-                              <ArrowUp size={14} />
-                            </button>
-                          </div>
                           <div className="breadcrumbs">
                             <button
                               type="button"
@@ -11713,7 +11635,10 @@ export default function App() {
               <button className={`settings-tab ${settingsTab === "video" ? "active video" : ""}`} onClick={() => setSettingsTab("video")}><Film size={15} /> Video</button>
               <button className={`settings-tab ${settingsTab === "music" ? "active music" : ""}`} onClick={() => setSettingsTab("music")}><Music size={15} /> Music</button>
               <button className={`settings-tab ${settingsTab === "controls" ? "active" : ""}`} onClick={() => setSettingsTab("controls")}><Keyboard size={15} /> Controls &amp; Keybinds</button>
-              <button className={`settings-tab ${settingsTab === "about" ? "active" : ""}`} onClick={() => setSettingsTab("about")}><Info size={15} /> About</button>
+              <button className={`settings-tab ${settingsTab === "about" ? "active" : ""}`} onClick={() => setSettingsTab("about")}>
+                <Info size={15} /> About
+                {availableUpdate && <span className="update-yellow-dot inline" aria-label="Update available" />}
+              </button>
             </div>
             <button className="fs-close-btn" onClick={() => setSettingsModalOpen(false)}><X size={18} /> Close</button>
           </div>
@@ -12158,13 +12083,19 @@ export default function App() {
                   </div>
 
                   <div className="settings-divider" />
-                  {renderCreatorLinksSection()}
 
                   <div className="setting-row assoc-setting-row">
                     <div className="updates-setting-info">
-                      <div className="setting-label">App Updates &amp; About (v{appVersion})</div>
+                      <div className="setting-label">
+                        App Updates &amp; About (v{appVersion})
+                        {availableUpdate && <span className="update-yellow-dot inline" aria-label="Update available" />}
+                      </div>
                       <div className="setting-desc">Automatic signed GitHub updates &amp; offline desktop media player info.</div>
-                      {updateCheckMessage && <div className="updates-status-pill">{updateCheckMessage}</div>}
+                      {updateCheckMessage && (
+                        <div className={`updates-status-pill ${updateStatusKind === "up_to_date" ? "ok" : updateStatusKind === "available" ? "warn" : ""}`}>
+                          {updateCheckMessage}
+                        </div>
+                      )}
                       {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
                       {availableUpdate && (
                         <div className="updates-inline-card">
@@ -13201,9 +13132,16 @@ export default function App() {
 
                   <div className="setting-row assoc-setting-row">
                     <div className="updates-setting-info">
-                      <div className="setting-label">Software Updates</div>
+                      <div className="setting-label">
+                        Software Updates
+                        {availableUpdate && <span className="update-yellow-dot inline" aria-label="Update available" />}
+                      </div>
                       <div className="setting-desc">Current installed build: v{appVersion}</div>
-                      {updateCheckMessage && <div className="updates-status-pill">{updateCheckMessage}</div>}
+                      {updateCheckMessage && (
+                        <div className={`updates-status-pill ${updateStatusKind === "up_to_date" ? "ok" : updateStatusKind === "available" ? "warn" : ""}`}>
+                          {updateCheckMessage}
+                        </div>
+                      )}
                       {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
                       {updateInstalling && updateProgressPct !== null && (
                         <div className="update-progress-wrap">
@@ -14589,7 +14527,89 @@ export default function App() {
         </div>
       )}
 
-      {availableUpdate && !updateBannerDismissed && !compactMiniPlayer && (
+      {availableUpdate && updateDialogOpen && !compactMiniPlayer && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!updateInstalling) {
+              setUpdateDialogOpen(false);
+              setUpdateBannerDismissed(true);
+            }
+          }}
+        >
+          <div className="input-modal update-modal" role="dialog" aria-modal="true" aria-labelledby="vmp-update-dialog-title" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <span className="update-yellow-dot inline" />
+                <h3 id="vmp-update-dialog-title">VMP Update Available</h3>
+              </div>
+              {!updateInstalling && (
+                <button
+                  type="button"
+                  className="modal-close"
+                  title="Remind me later"
+                  onClick={() => {
+                    setUpdateDialogOpen(false);
+                    setUpdateBannerDismissed(true);
+                  }}
+                >
+                  <X size={17} />
+                </button>
+              )}
+            </div>
+            <div className="update-modal-body">
+              <div className="update-modal-hero">
+                <img src="/VMP_LOGO.png" alt="VMP" className="update-modal-logo" />
+                <div>
+                  <div className="update-modal-ver-title">Version v{availableUpdate.version} is ready</div>
+                  <div className="update-modal-ver-sub">Currently installed: v{availableUpdate.currentVersion || appVersion}</div>
+                </div>
+              </div>
+              {availableUpdate.body && (
+                <div className="update-toast-notes">{availableUpdate.body}</div>
+              )}
+              {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
+              {updateInstalling && updateProgressPct !== null && (
+                <div className="update-progress-wrap">
+                  <div className="update-progress-bar">
+                    <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                  </div>
+                  <div className="update-progress-meta">
+                    <span>Downloading &amp; installing... {updateProgressPct}%</span>
+                    {updateBytes.total > 0 && (
+                      <span>{(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} MB / {(updateBytes.total / (1024 * 1024)).toFixed(1)} MB</span>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="input-modal-actions">
+                {!updateInstalling && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => {
+                      setUpdateDialogOpen(false);
+                      setUpdateBannerDismissed(true);
+                    }}
+                  >
+                    Remind Me Later
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary-cta"
+                  disabled={updateInstalling}
+                  onClick={handleInstallUpdate}
+                >
+                  <Upload size={14} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)...` : "Update & Restart"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {availableUpdate && !updateDialogOpen && !updateBannerDismissed && !compactMiniPlayer && (
         <div className="update-toast-card" role="status" aria-live="polite">
           <div className="update-toast-head">
             <div className="update-toast-title-wrap">
@@ -14610,9 +14630,6 @@ export default function App() {
               </button>
             )}
           </div>
-          {availableUpdate.body && (
-            <div className="update-toast-notes">{availableUpdate.body}</div>
-          )}
           {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
           {updateInstalling && updateProgressPct !== null && (
             <div className="update-progress-wrap">
@@ -14640,9 +14657,9 @@ export default function App() {
               <button
                 type="button"
                 className="secondary-btn"
-                onClick={() => setUpdateBannerDismissed(true)}
+                onClick={() => setUpdateDialogOpen(true)}
               >
-                Later
+                Details
               </button>
             )}
           </div>
