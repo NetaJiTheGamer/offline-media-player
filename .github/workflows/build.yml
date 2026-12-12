@@ -57,7 +57,21 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Check signing key secret
+        id: sign_check
+        shell: pwsh
+        env:
+          SIGN_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGN_KEY)) {
+            Write-Warning "TAURI_SIGNING_PRIVATE_KEY secret is not set. Building unsigned Windows installer & EXE (add TAURI_SIGNING_PRIVATE_KEY to Repo Secrets to enable signed auto-updates & latest.json)."
+            "has_key=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "has_key=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       - name: Build & Publish Signed Windows Release
+        if: steps.sign_check.outputs.has_key == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -69,6 +83,14 @@ jobs:
           releaseBody: "Automatic signed Windows release for VMP - Viper Media Player."
           releaseDraft: false
           prerelease: false
+
+      - name: Build Unsigned Windows Installers (No Signing Secret Configured)
+        if: steps.sign_check.outputs.has_key != 'true'
+        shell: pwsh
+        run: |
+          $overridePath = Join-Path $env:RUNNER_TEMP "tauri-unsigned.json"
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Out-File -FilePath $overridePath -Encoding ascii
+          npm run tauri build -- --ci --config $overridePath
 
       - name: Copy FFmpeg beside Portable EXE
         shell: pwsh
@@ -86,3 +108,4 @@ jobs:
             src-tauri/target/release/*.exe
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/nsis/*.sig
+            src-tauri/target/release/bundle/msi/*.msi

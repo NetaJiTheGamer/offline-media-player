@@ -13,6 +13,8 @@ dist-ssr
 *.local
 .env
 *.key
+*.key.pub
+~/
 
 # Tauri & bundled binaries
 src-tauri/target
