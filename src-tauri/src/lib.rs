@@ -1,4 +1,15 @@
-use serde::Serialize;
+mod media_converter;
+mod windows_assoc;
+mod windows_drives;
+mod windows_hotkeys;
+mod windows_media_props;
+mod windows_state;
+mod windows_taskbar;
+mod windows_thumbs;
+mod windows_tray;
+mod windows_watcher;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -22,7 +33,7 @@ fn run_hidden_command(bin: &Path, args: &[&str]) -> Result<std::process::Output,
     cmd.output().map_err(|e| format!("Failed to run {:?}: {}", bin, e))
 }
 
-fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
+pub(crate) fn find_binary(app: &AppHandle, name: &str) -> PathBuf {
     let exe_name = if cfg!(target_os = "windows") {
         format!("{}.exe", name)
     } else {
@@ -60,7 +71,7 @@ fn cache_dir(app: &AppHandle, sub: &str) -> PathBuf {
     let base = app
         .path()
         .app_cache_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("igneel_cache"));
+        .unwrap_or_else(|_| std::env::temp_dir().join("vmp_cache"));
     let dir = base.join(sub);
     let _ = fs::create_dir_all(&dir);
     dir
@@ -72,14 +83,15 @@ fn hash_key(input: &str) -> String {
     format!("{:x}", hasher.finish())
 }
 
-#[derive(Serialize)]
-struct MediaFile {
+#[derive(Serialize, Clone)]
+pub(crate) struct MediaFile {
     path: String,
     name: String,
     folder: String,
     ext: String,
     kind: String,
     size_mb: f64,
+    added_at: u64,
 }
 
 #[derive(Serialize)]
@@ -119,13 +131,64 @@ struct VideoMetadata {
     subtitles: Vec<SubtitleTrack>,
 }
 
-const VIDEO_EXTS: &[&str] = &[
+#[derive(Serialize)]
+struct AudioMetadata {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    album_artist: Option<String>,
+    genre: Option<String>,
+    year: Option<String>,
+    track_number: Option<String>,
+    comment: Option<String>,
+    cover_path: Option<String>,
+    replaygain_track_gain_db: Option<f64>,
+    replaygain_album_gain_db: Option<f64>,
+    replaygain_track_peak: Option<f64>,
+}
+
+fn empty_audio_metadata() -> AudioMetadata {
+    AudioMetadata {
+        title: None,
+        artist: None,
+        album: None,
+        album_artist: None,
+        genre: None,
+        year: None,
+        track_number: None,
+        comment: None,
+        cover_path: None,
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        replaygain_track_peak: None,
+    }
+}
+
+fn parse_gain_db_tag(raw: Option<String>, is_r128: bool) -> Option<f64> {
+    let text = raw?;
+    let token = text
+        .trim()
+        .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+')
+        .trim();
+    let val: f64 = token.parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    if is_r128 {
+        // R128 Q7.8 integer dB relative to -23 LUFS -> shift +5 dB toward ReplayGain -18 LUFS reference
+        Some(((val / 256.0) + 5.0).clamp(-24.0, 24.0))
+    } else {
+        Some(val.clamp(-24.0, 24.0))
+    }
+}
+
+pub(crate) const VIDEO_EXTS: &[&str] = &[
     "mp4", "webm", "mkv", "mov", "m4v", "avi", "flv", "wmv", "ts", "m2ts", "3gp", "ogv", "mpg",
     "mpeg", "vob", "rmvb",
 ];
-const AUDIO_EXTS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma"];
+pub(crate) const AUDIO_EXTS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma"];
 
-fn build_media_file(path: &Path) -> Option<MediaFile> {
+pub(crate) fn build_media_file(path: &Path) -> Option<MediaFile> {
     if !path.is_file() {
         return None;
     }
@@ -151,8 +214,15 @@ fn build_media_file(path: &Path) -> Option<MediaFile> {
         .unwrap_or("Local")
         .to_string();
 
-    let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let meta = fs::metadata(path).ok();
+    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let size_mb = ((size_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+    let added_at = meta
+        .as_ref()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
 
     Some(MediaFile {
         path: path.to_string_lossy().to_string(),
@@ -161,6 +231,73 @@ fn build_media_file(path: &Path) -> Option<MediaFile> {
         ext: ext.to_uppercase(),
         kind: kind.to_string(),
         size_mb,
+        added_at,
+    })
+}
+
+#[derive(Serialize)]
+struct RenamedMediaFileResult {
+    old_path: String,
+    new_path: String,
+    media_file: MediaFile,
+}
+
+#[tauri::command]
+fn rename_media_file_on_disk(old_path: String, new_name: String) -> Result<RenamedMediaFileResult, String> {
+    let orig = Path::new(&old_path);
+    if !orig.exists() || !orig.is_file() {
+        return Err("File not found on disk.".to_string());
+    }
+    let trimmed = new_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains(':')
+        || trimmed.contains('*')
+        || trimmed.contains('?')
+        || trimmed.contains('"')
+        || trimmed.contains('<')
+        || trimmed.contains('>')
+        || trimmed.contains('|')
+    {
+        return Err("Invalid filename. Avoid / \\ : * ? \" < > | characters.".to_string());
+    }
+    let parent = orig
+        .parent()
+        .ok_or_else(|| "Invalid parent directory.".to_string())?;
+    let orig_ext = orig.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let final_name = if !orig_ext.is_empty()
+        && !trimmed
+            .to_lowercase()
+            .ends_with(&format!(".{}", orig_ext.to_lowercase()))
+    {
+        format!("{}.{}", trimmed, orig_ext)
+    } else {
+        trimmed.to_string()
+    };
+    let target = parent.join(&final_name);
+    if target == orig {
+        let mf = build_media_file(orig).ok_or_else(|| "Unsupported media file.".to_string())?;
+        return Ok(RenamedMediaFileResult {
+            old_path: old_path.clone(),
+            new_path: old_path,
+            media_file: mf,
+        });
+    }
+    if target.exists() {
+        return Err(format!(
+            "A file named \"{}\" already exists in this folder.",
+            final_name
+        ));
+    }
+    fs::rename(orig, &target)
+        .map_err(|e| format!("Could not rename file (it may be in use): {}", e))?;
+    let mf = build_media_file(&target)
+        .ok_or_else(|| "Renamed file has an unsupported extension.".to_string())?;
+    Ok(RenamedMediaFileResult {
+        old_path,
+        new_path: target.to_string_lossy().to_string(),
+        media_file: mf,
     })
 }
 
@@ -196,77 +333,240 @@ fn inspect_dropped_paths(paths: Vec<String>) -> Vec<MediaFile> {
     results
 }
 
+#[derive(Serialize)]
+struct LoadedLyricsFile {
+    content: String,
+    ext: String,
+    file_path: String,
+}
+
+const LYRIC_SEARCH_EXTS: &[&str] = &[
+    "lrc", "elrc", "srt", "vtt", "ass", "ssa", "sbv", "sub",
+    "smi", "sami", "ttml", "dfxp", "xml", "json", "txt", "md", "rtf", "lyrics",
+];
+
+fn decode_text_bytes(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&bytes[3..]).into_owned();
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 #[tauri::command]
-fn read_lyrics_for_track(path: String) -> Result<Option<String>, String> {
+fn read_lyrics_for_track(app: AppHandle, path: String) -> Result<Option<LoadedLyricsFile>, String> {
     let p = Path::new(&path);
     let parent = match p.parent() {
         Some(par) => par,
         None => return Ok(None),
     };
-    let stem = match p.file_stem().and_then(|s| s.to_str()) {
-        Some(st) => st,
+    let stem_lower = match p.file_stem().and_then(|s| s.to_str()) {
+        Some(st) => st.to_lowercase(),
         None => return Ok(None),
     };
 
-    for ext in ["lrc", "LRC", "txt"] {
-        let candidate = parent.join(format!("{}.{}", stem, ext));
-        if candidate.exists() && candidate.is_file() {
-            if let Ok(content) = fs::read_to_string(&candidate) {
-                return Ok(Some(content));
+    // Check sidecar lyrics in the same folder first, then sibling Lyrics/ subfolder
+    let search_dirs = [
+        parent.to_path_buf(),
+        parent.join("Lyrics"),
+        parent.join("lyrics"),
+    ];
+
+    let mut matched: Vec<(usize, usize, std::path::PathBuf, String)> = Vec::new();
+    for (dir_rank, dir) in search_dirs.iter().enumerate() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let ep = entry.path();
+            if !ep.is_file() {
+                continue;
+            }
+            let Some(f_stem) = ep.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if f_stem.to_lowercase() != stem_lower {
+                continue;
+            }
+            let Some(f_ext) = ep.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ext_lower = f_ext.to_lowercase();
+            if let Some(rank) = LYRIC_SEARCH_EXTS.iter().position(|x| *x == ext_lower) {
+                matched.push((dir_rank, rank, ep, ext_lower));
             }
         }
     }
+
+    matched.sort_by_key(|(dir_rank, rank, _, _)| (*dir_rank, *rank));
+    for (_, _, candidate, ext) in matched {
+        if let Ok(bytes) = fs::read(&candidate) {
+            return Ok(Some(LoadedLyricsFile {
+                content: decode_text_bytes(&bytes),
+                ext,
+                file_path: candidate.to_string_lossy().into_owned(),
+            }));
+        }
+    }
+
+    // Fall back to embedded lyrics tag inside the audio file when no local sidecar file exists
+    let ffprobe = find_binary(&app, "ffprobe");
+    if let Ok(out) = run_hidden_command(
+        &ffprobe,
+        &[
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            &path,
+        ],
+    ) {
+        if out.status.success() {
+            if let Ok(json) = serde_json::from_slice::<Value>(&out.stdout) {
+                let fmt_tags = &json["format"]["tags"];
+                let st_tags = json["streams"]
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|s| s["codec_type"].as_str() == Some("audio")))
+                    .map(|s| &s["tags"]);
+                let keys = ["lyrics", "unsyncedlyrics", "lyrics-eng", "synchronized_lyrics", "unsynced lyrics"];
+                let embedded = read_tag_ci(fmt_tags, &keys).or_else(|| st_tags.and_then(|st| read_tag_ci(st, &keys)));
+                if let Some(text) = embedded {
+                    if !text.trim().is_empty() {
+                        return Ok(Some(LoadedLyricsFile {
+                            content: text,
+                            ext: "lrc".to_string(),
+                            file_path: format!("embedded://{}", path),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
     Ok(None)
 }
 
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {}", e))
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read file: {}", e))?;
+    Ok(decode_text_bytes(&bytes))
 }
 
 #[tauri::command]
-fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Result<String, String> {
-    let thumbs_dir = cache_dir(&app, "thumbs");
-    let key = hash_key(&format!("{}_{:.1}", path, timestamp));
-    let out_path = thumbs_dir.join(format!("{}.jpg", key));
-
-    if out_path.exists() {
-        return Ok(out_path.to_string_lossy().to_string());
+fn save_lyrics_file(path: String, content: String) -> Result<String, String> {
+    let out = Path::new(&path);
+    if let Some(parent) = out.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
+        }
     }
+    fs::write(out, content.as_bytes()).map_err(|e| format!("Failed to save lyrics file: {}", e))?;
+    Ok(out.to_string_lossy().into_owned())
+}
 
-    let ffmpeg = find_binary(&app, "ffmpeg");
-    let ts = format!("{:.2}", timestamp.max(0.0));
-    let out_str = out_path.to_string_lossy().to_string();
+#[tauri::command]
+async fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let thumbs_dir = cache_dir(&app, "thumbs");
+        let key = hash_key(&format!("{}_{:.1}", path, timestamp));
+        let out_jpg = thumbs_dir.join(format!("{}.jpg", key));
+        if out_jpg.exists() {
+            return Ok(out_jpg.to_string_lossy().to_string());
+        }
 
-    let output = run_hidden_command(
-        &ffmpeg,
-        &[
-            "-y",
-            "-ss",
-            &ts,
-            "-i",
-            &path,
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=360:-1",
-            "-q:v",
-            "6",
-            &out_str,
-        ],
-    )?;
+        let shell_key = hash_key(&format!("shell_{}", path));
+        let out_bmp = thumbs_dir.join(format!("{}.bmp", shell_key));
 
-    if output.status.success() && out_path.exists() {
-        Ok(out_str)
-    } else {
-        Err("Thumbnail generation failed".to_string())
-    }
+        let ffmpeg = find_binary(&app, "ffmpeg");
+        let ts = format!("{:.2}", timestamp.max(0.0));
+        let out_jpg_str = out_jpg.to_string_lossy().to_string();
+
+        if let Ok(output) = run_hidden_command(
+            &ffmpeg,
+            &[
+                "-y",
+                "-ss",
+                &ts,
+                "-i",
+                &path,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=360:-1",
+                "-q:v",
+                "6",
+                &out_jpg_str,
+            ],
+        ) {
+            if output.status.success() && out_jpg.exists() {
+                return Ok(out_jpg_str);
+            }
+        }
+
+        if timestamp > 0.5 {
+            if let Ok(output) = run_hidden_command(
+                &ffmpeg,
+                &[
+                    "-y",
+                    "-ss",
+                    "0.25",
+                    "-i",
+                    &path,
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=360:-1",
+                    "-q:v",
+                    "6",
+                    &out_jpg_str,
+                ],
+            ) {
+                if output.status.success() && out_jpg.exists() {
+                    return Ok(out_jpg_str);
+                }
+            }
+        }
+
+        if out_bmp.exists() {
+            return Ok(out_bmp.to_string_lossy().to_string());
+        }
+
+        windows_thumbs::extract_windows_thumbnail(Path::new(&path), &out_bmp, 360, 202)?;
+        if out_bmp.exists() {
+            Ok(out_bmp.to_string_lossy().to_string())
+        } else {
+            Err("Thumbnail generation failed".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Thumbnail task failed: {}", e))?
 }
 
 #[tauri::command]
 fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
     let ffprobe = find_binary(&app, "ffprobe");
-    let output = run_hidden_command(
+    let mut duration = 0.0;
+    let mut video_codec = String::new();
+    let mut chapters = Vec::new();
+    let mut audio_tracks = Vec::new();
+    let mut subtitles = Vec::new();
+
+    if let Ok(output) = run_hidden_command(
         &ffprobe,
         &[
             "-v",
@@ -278,15 +578,8 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
             "-show_chapters",
             &path,
         ],
-    )?;
-
-    let mut duration = 0.0;
-    let mut video_codec = String::new();
-    let mut chapters = Vec::new();
-    let mut audio_tracks = Vec::new();
-    let mut subtitles = Vec::new();
-
-    if output.status.success() {
+    ) {
+        if output.status.success() {
         if let Ok(json) = serde_json::from_slice::<Value>(&output.stdout) {
             if let Some(d) = json["format"]["duration"]
                 .as_str()
@@ -372,6 +665,7 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
                 }
             }
         }
+        }
     }
 
     let vid_path = Path::new(&path);
@@ -380,26 +674,32 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
         vid_path.file_stem().and_then(|s| s.to_str()),
     ) {
         let stem_lower = stem.to_lowercase();
+        let mut ext_candidates: Vec<(bool, SubtitleTrack)> = Vec::new();
         if let Ok(entries) = fs::read_dir(parent) {
             for entry in entries.filter_map(|e| e.ok()) {
                 let ep = entry.path();
-                if let Some(ext) = ep.extension().and_then(|e| e.to_str()) {
-                    let ext_low = ext.to_lowercase();
-                    if ext_low == "srt" || ext_low == "vtt" {
-                        let fname = ep.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                        if fname.to_lowercase().starts_with(&stem_lower) {
-                            subtitles.push(SubtitleTrack {
-                                id: format!("ext_{}", hash_key(&ep.to_string_lossy())),
-                                label: format!("External: {}", fname),
-                                language: "EXT".to_string(),
-                                source: "external".to_string(),
-                                stream_index: None,
-                                file_path: Some(ep.to_string_lossy().to_string()),
-                            });
-                        }
-                    }
+                if !ep.is_file() {
+                    continue;
+                }
+                if let Some((is_exact, ext_low)) = is_matching_external_subtitle(&stem_lower, &ep) {
+                    let fname = ep.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    ext_candidates.push((
+                        is_exact,
+                        SubtitleTrack {
+                            id: format!("ext_{}", hash_key(&ep.to_string_lossy())),
+                            label: format!("External ({}): {}", ext_low.to_uppercase(), fname),
+                            language: ext_low.to_uppercase(),
+                            source: "external".to_string(),
+                            stream_index: None,
+                            file_path: Some(ep.to_string_lossy().to_string()),
+                        },
+                    ));
                 }
             }
+        }
+        ext_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+        for (_, sub) in ext_candidates {
+            subtitles.push(sub);
         }
     }
 
@@ -410,6 +710,444 @@ fn probe_video(app: AppHandle, path: String) -> Result<VideoMetadata, String> {
         audio_tracks,
         subtitles,
     })
+}
+
+fn read_tag_ci(tags: &Value, keys: &[&str]) -> Option<String> {
+    let obj = tags.as_object()?;
+    for (k, v) in obj {
+        if keys.iter().any(|target| k.eq_ignore_ascii_case(target)) {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn probe_audio_metadata(app: AppHandle, path: String) -> AudioMetadata {
+    let ffprobe = find_binary(&app, "ffprobe");
+    let output = match run_hidden_command(
+        &ffprobe,
+        &[
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            &path,
+        ],
+    ) {
+        Ok(out) if out.status.success() => out,
+        _ => return empty_audio_metadata(),
+    };
+
+    let json = match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(v) => v,
+        Err(_) => return empty_audio_metadata(),
+    };
+
+    let format_tags = &json["format"]["tags"];
+    let stream_tags = json["streams"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|s| s["codec_type"].as_str() == Some("audio")))
+        .map(|s| &s["tags"]);
+
+    let read_audio_tag = |keys: &[&str]| -> Option<String> {
+        read_tag_ci(format_tags, keys).or_else(|| stream_tags.and_then(|st| read_tag_ci(st, keys)))
+    };
+
+    let title = read_audio_tag(&["title"]);
+    let artist = read_audio_tag(&["artist", "album_artist", "albumartist"]);
+    let album = read_audio_tag(&["album"]);
+    let album_artist = read_audio_tag(&["album_artist", "albumartist"]);
+    let genre = read_audio_tag(&["genre"]);
+    let year = read_audio_tag(&["date", "year", "tdrc", "tyer"]);
+    let track_number = read_audio_tag(&["track", "trck", "tracknumber"]);
+    let comment = read_audio_tag(&["comment", "description"]);
+    let replaygain_track_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_track_gain"]), false)
+        .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_track_gain"]), true));
+    let replaygain_album_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_album_gain"]), false)
+        .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_album_gain"]), true));
+    let replaygain_track_peak = read_audio_tag(&["replaygain_track_peak", "replaygain_album_peak"])
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 4.0);
+
+    let has_cover_stream = json["streams"]
+        .as_array()
+        .map(|streams| {
+            streams.iter().any(|s| {
+                s["disposition"]["attached_pic"].as_i64() == Some(1)
+                    || (s["codec_type"].as_str() == Some("video")
+                        && matches!(
+                            s["codec_name"].as_str(),
+                            Some("mjpeg" | "png" | "bmp" | "webp")
+                        ))
+            })
+        })
+        .unwrap_or(false);
+
+    let cover_path = if has_cover_stream {
+        let covers_dir = cache_dir(&app, "covers");
+        let out_path = covers_dir.join(format!("{}.jpg", hash_key(&path)));
+        if out_path.exists() {
+            Some(out_path.to_string_lossy().to_string())
+        } else {
+            let ffmpeg = find_binary(&app, "ffmpeg");
+            let out_str = out_path.to_string_lossy().to_string();
+            let res = run_hidden_command(
+                &ffmpeg,
+                &[
+                    "-y",
+                    "-i",
+                    &path,
+                    "-an",
+                    "-vframes",
+                    "1",
+                    "-vf",
+                    "scale=320:-1",
+                    "-q:v",
+                    "4",
+                    &out_str,
+                ],
+            );
+            match res {
+                Ok(o) if o.status.success() && out_path.exists() => Some(out_str),
+                _ => None,
+            }
+        }
+    } else {
+        None
+    };
+
+    AudioMetadata {
+        title,
+        artist,
+        album,
+        album_artist,
+        genre,
+        year,
+        track_number,
+        comment,
+        cover_path,
+        replaygain_track_gain_db,
+        replaygain_album_gain_db,
+        replaygain_track_peak,
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateAudioMetadataRequest {
+    paths: Vec<String>,
+    apply_title: bool,
+    title: String,
+    apply_artist: bool,
+    artist: String,
+    apply_album: bool,
+    album: String,
+    apply_album_artist: bool,
+    album_artist: String,
+    apply_genre: bool,
+    genre: String,
+    apply_year: bool,
+    year: String,
+    apply_track_number: bool,
+    track_number: String,
+    apply_comment: bool,
+    comment: String,
+    cover_action: String, // "keep" | "set" | "remove"
+    cover_image_path: Option<String>,
+    custom_ffmpeg_path: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UpdatedTrackMetadataItem {
+    path: String,
+    metadata: AudioMetadata,
+}
+
+#[derive(Serialize)]
+struct UpdateAudioMetadataResult {
+    updated: Vec<UpdatedTrackMetadataItem>,
+    failed: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[tauri::command]
+fn update_audio_metadata(
+    app: AppHandle,
+    req: UpdateAudioMetadataRequest,
+) -> Result<UpdateAudioMetadataResult, String> {
+    if req.paths.is_empty() {
+        return Err("No tracks selected.".to_string());
+    }
+
+    let ff_status = media_converter::resolve_ffmpeg_binary(&app, req.custom_ffmpeg_path.as_deref());
+    if !ff_status.available {
+        return Err("FFmpeg was not found. Locate ffmpeg.exe to edit embedded ID3 metadata and cover art.".to_string());
+    }
+    let ffmpeg = PathBuf::from(&ff_status.path);
+
+    let set_cover_path = if req.cover_action == "set" {
+        let raw = req.cover_image_path.as_deref().unwrap_or("").trim();
+        if raw.is_empty() || !Path::new(raw).exists() {
+            return Err("Selected cover art image file was not found.".to_string());
+        }
+        Some(raw.to_string())
+    } else {
+        None
+    };
+
+    let mut updated = Vec::new();
+    let mut failed = Vec::new();
+    let mut warnings = Vec::new();
+    let covers_dir = cache_dir(&app, "covers");
+
+    for (idx, track_path_str) in req.paths.iter().enumerate() {
+        let orig_path = Path::new(track_path_str);
+        if !orig_path.exists() || !orig_path.is_file() {
+            failed.push(format!("{}: File not found", track_path_str));
+            continue;
+        }
+        let Some(parent) = orig_path.parent() else {
+            failed.push(format!("{}: Invalid parent directory", track_path_str));
+            continue;
+        };
+        let ext = orig_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mp3")
+            .to_lowercase();
+        let tmp_path = parent.join(format!(".vmp_tag_{}_{}.{}", hash_key(track_path_str), idx, ext));
+        let bak_path = parent.join(format!(".vmp_bak_{}_{}.{}", hash_key(track_path_str), idx, ext));
+        let tmp_str = tmp_path.to_string_lossy().to_string();
+
+        let build_meta_args = |include_cover: &str| -> Vec<String> {
+            let mut args = vec!["-y".to_string(), "-i".to_string(), track_path_str.clone()];
+            if include_cover == "set" {
+                if let Some(cov) = &set_cover_path {
+                    args.extend([
+                        "-i".to_string(),
+                        cov.clone(),
+                        "-map".to_string(),
+                        "0:a".to_string(),
+                        "-map".to_string(),
+                        "1:v".to_string(),
+                        "-c:a".to_string(),
+                        "copy".to_string(),
+                        "-c:v".to_string(),
+                        "mjpeg".to_string(),
+                        "-disposition:v:0".to_string(),
+                        "attached_pic".to_string(),
+                        "-metadata:s:v".to_string(),
+                        "title=Album cover".to_string(),
+                        "-metadata:s:v".to_string(),
+                        "comment=Cover (front)".to_string(),
+                    ]);
+                }
+            } else if include_cover == "remove" {
+                args.extend(["-map".to_string(), "0:a".to_string(), "-c".to_string(), "copy".to_string()]);
+            } else {
+                args.extend(["-map".to_string(), "0".to_string(), "-c".to_string(), "copy".to_string()]);
+            }
+
+            if ext == "mp3" {
+                args.extend(["-id3v2_version".to_string(), "3".to_string()]);
+            } else if ext == "m4a" || ext == "mp4" || ext == "m4b" {
+                args.extend(["-movflags".to_string(), "+faststart".to_string()]);
+            }
+
+            let mut push_tag = |apply: bool, key: &str, val: &str| {
+                if apply {
+                    args.push("-metadata".to_string());
+                    args.push(format!("{}={}", key, val.trim()));
+                }
+            };
+            push_tag(req.apply_title, "title", &req.title);
+            push_tag(req.apply_artist, "artist", &req.artist);
+            push_tag(req.apply_album, "album", &req.album);
+            push_tag(req.apply_album_artist, "album_artist", &req.album_artist);
+            push_tag(req.apply_genre, "genre", &req.genre);
+            push_tag(req.apply_year, "date", &req.year);
+            push_tag(req.apply_track_number, "track", &req.track_number);
+            push_tag(req.apply_comment, "comment", &req.comment);
+
+            args.push(tmp_str.clone());
+            args
+        };
+
+        let mut args = build_meta_args(&req.cover_action);
+        let mut ref_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let mut res = run_hidden_command(&ffmpeg, &ref_args);
+
+        let mut succeeded = matches!(&res, Ok(o) if o.status.success() && tmp_path.exists() && fs::metadata(&tmp_path).map(|m| m.len() > 0).unwrap_or(false));
+        if !succeeded && req.cover_action == "set" {
+            // Some containers (e.g. .wav / .ogg) reject attached video streams via -disposition; retry tags without cover
+            let _ = fs::remove_file(&tmp_path);
+            args = build_meta_args("remove");
+            ref_args = args.iter().map(|s| s.as_str()).collect();
+            res = run_hidden_command(&ffmpeg, &ref_args);
+            succeeded = matches!(&res, Ok(o) if o.status.success() && tmp_path.exists() && fs::metadata(&tmp_path).map(|m| m.len() > 0).unwrap_or(false));
+            if succeeded {
+                warnings.push(format!(
+                    "{}: Updated text tags, but embedded cover art isn't supported for .{} containers.",
+                    orig_path.file_name().and_then(|n| n.to_str()).unwrap_or(track_path_str),
+                    ext
+                ));
+            }
+        }
+
+        if !succeeded {
+            let _ = fs::remove_file(&tmp_path);
+            let err_detail = match res {
+                Ok(o) => String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("FFmpeg returned an error").to_string(),
+                Err(e) => e,
+            };
+            failed.push(format!("{}: {}", orig_path.file_name().and_then(|n| n.to_str()).unwrap_or(track_path_str), err_detail));
+            continue;
+        }
+
+        // Atomic swap: move original -> backup, temp -> original, delete backup
+        let _ = fs::remove_file(&bak_path);
+        if let Err(e) = fs::rename(orig_path, &bak_path) {
+            let _ = fs::remove_file(&tmp_path);
+            failed.push(format!("{}: File may be locked or open ({})", orig_path.file_name().and_then(|n| n.to_str()).unwrap_or(track_path_str), e));
+            continue;
+        }
+        if let Err(e) = fs::rename(&tmp_path, orig_path) {
+            let _ = fs::rename(&bak_path, orig_path);
+            let _ = fs::remove_file(&tmp_path);
+            failed.push(format!("{}: Failed to save updated file ({})", orig_path.file_name().and_then(|n| n.to_str()).unwrap_or(track_path_str), e));
+            continue;
+        }
+        let _ = fs::remove_file(&bak_path);
+
+        // Refresh cover cache immediately using resolved ffmpeg so updated artwork renders even if bundled ffmpeg wasn't present
+        let cached_cov = covers_dir.join(format!("{}.jpg", hash_key(track_path_str)));
+        let _ = fs::remove_file(&cached_cov);
+        if req.cover_action == "set" {
+            if let Some(cov_src) = &set_cover_path {
+                let cov_out_str = cached_cov.to_string_lossy().to_string();
+                let _ = run_hidden_command(
+                    &ffmpeg,
+                    &["-y", "-i", cov_src, "-vf", "scale=320:-1", "-q:v", "4", &cov_out_str],
+                );
+            }
+        }
+
+        let refreshed = probe_audio_metadata(app.clone(), track_path_str.clone());
+        updated.push(UpdatedTrackMetadataItem {
+            path: track_path_str.clone(),
+            metadata: refreshed,
+        });
+    }
+
+    Ok(UpdateAudioMetadataResult { updated, failed, warnings })
+}
+
+fn is_matching_external_subtitle(video_stem_lower: &str, candidate: &Path) -> Option<(bool, String)> {
+    let ext_low = candidate.extension()?.to_str()?.to_lowercase();
+    if ext_low != "srt" && ext_low != "vtt" && ext_low != "ass" {
+        return None;
+    }
+    let sub_stem = candidate.file_stem()?.to_str()?.to_lowercase();
+    if sub_stem == video_stem_lower {
+        return Some((true, ext_low));
+    }
+    for sep in ['.', '_', '-', ' '] {
+        if sub_stem.starts_with(&format!("{}{}", video_stem_lower, sep)) {
+            return Some((false, ext_low));
+        }
+    }
+    None
+}
+
+fn ass_time_to_vtt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (hms, frac) = trimmed.split_once('.')?;
+    let mut parts = hms.split(':');
+    let h: u32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let s: u32 = parts.next()?.parse().ok()?;
+    let frac_digits: String = frac.chars().take(3).collect();
+    let ms: u32 = match frac_digits.len() {
+        1 => frac_digits.parse::<u32>().ok()? * 100,
+        2 => frac_digits.parse::<u32>().ok()? * 10,
+        3 => frac_digits.parse::<u32>().ok()?,
+        _ => return None,
+    };
+    Some(format!("{:02}:{:02}:{:02}.{:03}", h, m, s, ms))
+}
+
+fn strip_ass_overrides(raw: &str) -> String {
+    let mut clean = String::with_capacity(raw.len());
+    let mut in_brace = false;
+    for ch in raw.chars() {
+        if ch == '{' {
+            in_brace = true;
+            continue;
+        }
+        if ch == '}' {
+            in_brace = false;
+            continue;
+        }
+        if !in_brace {
+            clean.push(ch);
+        }
+    }
+    clean
+        .replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\\h", " ")
+        .trim()
+        .to_string()
+}
+
+fn ass_to_vtt(ass: &str) -> String {
+    let mut vtt = String::from("WEBVTT\n\n");
+    let mut in_events = false;
+    let mut start_idx: usize = 1;
+    let mut end_idx: usize = 2;
+    let mut text_idx: usize = 9;
+
+    for raw_line in ass.replace("\r\n", "\n").lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_events = line.eq_ignore_ascii_case("[Events]");
+            continue;
+        }
+        if !in_events {
+            continue;
+        }
+        if let Some(fmt_rest) = line.strip_prefix("Format:") {
+            for (idx, col) in fmt_rest.split(',').enumerate() {
+                match col.trim().to_ascii_lowercase().as_str() {
+                    "start" => start_idx = idx,
+                    "end" => end_idx = idx,
+                    "text" => text_idx = idx,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if let Some(dlg_rest) = line.strip_prefix("Dialogue:") {
+            let fields: Vec<&str> = dlg_rest.splitn(text_idx + 1, ',').collect();
+            if fields.len() <= text_idx || fields.len() <= start_idx || fields.len() <= end_idx {
+                continue;
+            }
+            if let (Some(st), Some(en)) = (ass_time_to_vtt(fields[start_idx]), ass_time_to_vtt(fields[end_idx])) {
+                let body = strip_ass_overrides(fields[text_idx]);
+                if !body.is_empty() {
+                    vtt.push_str(&format!("{} --> {}\n{}\n\n", st, en, body));
+                }
+            }
+        }
+    }
+    vtt
 }
 
 fn srt_to_vtt(srt: &str) -> String {
@@ -437,12 +1175,18 @@ fn extract_subtitle(
 
     if source == "external" {
         let fp = file_path.ok_or("Missing external subtitle path")?;
-        if fp.to_lowercase().ends_with(".vtt") {
+        let low = fp.to_lowercase();
+        if low.ends_with(".vtt") {
             return Ok(fp);
         }
         let content = fs::read_to_string(&fp).map_err(|e| e.to_string())?;
         let out_path = subs_dir.join(format!("{}.vtt", hash_key(&fp)));
-        fs::write(&out_path, srt_to_vtt(&content)).map_err(|e| e.to_string())?;
+        let converted = if low.ends_with(".ass") {
+            ass_to_vtt(&content)
+        } else {
+            srt_to_vtt(&content)
+        };
+        fs::write(&out_path, converted).map_err(|e| e.to_string())?;
         return Ok(out_path.to_string_lossy().to_string());
     }
 
@@ -522,8 +1266,10 @@ fn prepare_video(
     args.extend_from_slice(&[
         "-c:a",
         "aac",
+        "-ac",
+        "2",
         "-b:a",
-        "192k",
+        "256k",
         "-movflags",
         "+faststart",
         &out_str,
@@ -537,20 +1283,552 @@ fn prepare_video(
     }
 }
 
+#[derive(Serialize)]
+struct MissingPathsReport {
+    missing_files: Vec<String>,
+    missing_folders: Vec<String>,
+}
+
+#[tauri::command]
+async fn prepare_audio_track(
+    app: AppHandle,
+    path: String,
+    audio_index: usize,
+    force_extract: Option<bool>,
+    custom_ffmpeg_path: Option<String>,
+) -> Result<String, String> {
+    if audio_index == 0 && !force_extract.unwrap_or(false) {
+        return Ok(path);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let trans_dir = cache_dir(&app, "playable_audio");
+        let key = hash_key(&format!("{}_aud_{}", path, audio_index));
+        let out_path = trans_dir.join(format!("{}.m4a", key));
+
+        if out_path.exists() {
+            return Ok(out_path.to_string_lossy().to_string());
+        }
+
+        let ff_status = media_converter::resolve_ffmpeg_binary(&app, custom_ffmpeg_path.as_deref());
+        let ffmpeg = if ff_status.available {
+            PathBuf::from(&ff_status.path)
+        } else {
+            find_binary(&app, "ffmpeg")
+        };
+        let out_str = out_path.to_string_lossy().to_string();
+        let audio_map = format!("0:a:{}?", audio_index);
+
+        let output = run_hidden_command(
+            &ffmpeg,
+            &[
+                "-y",
+                "-i",
+                &path,
+                "-vn",
+                "-map",
+                &audio_map,
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-b:a",
+                "256k",
+                "-movflags",
+                "+faststart",
+                &out_str,
+            ],
+        )?;
+
+        if output.status.success() && out_path.exists() {
+            Ok(out_str)
+        } else {
+            Ok(path)
+        }
+    })
+    .await
+    .map_err(|e| format!("Audio track task failed: {}", e))?
+}
+
+#[derive(Serialize)]
+struct MediaStreamSummary {
+    index: usize,
+    codec_type: String,
+    codec: String,
+    language: String,
+    title: String,
+    details: String,
+}
+
+#[derive(Serialize)]
+struct MediaCodecInfo {
+    file_name: String,
+    file_path: String,
+    container_format: String,
+    duration: f64,
+    file_size_bytes: u64,
+    overall_bitrate_bps: Option<u64>,
+    has_video: bool,
+    video_codec: Option<String>,
+    video_codec_long: Option<String>,
+    video_profile: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    frame_rate: Option<String>,
+    video_bitrate_bps: Option<u64>,
+    pixel_format: Option<String>,
+    color_space: Option<String>,
+    has_audio: bool,
+    audio_codec: Option<String>,
+    audio_codec_long: Option<String>,
+    sample_rate_hz: Option<u32>,
+    channels: Option<u32>,
+    channel_layout: Option<String>,
+    audio_bitrate_bps: Option<u64>,
+    bits_per_sample: Option<u32>,
+    streams: Vec<MediaStreamSummary>,
+}
+
+fn parse_ffprobe_u64(val: &Value) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        Some(n)
+    } else if let Some(s) = val.as_str() {
+        s.trim().parse::<u64>().ok()
+    } else {
+        None
+    }
+}
+
+fn format_ffprobe_fps(rate_str: &str) -> Option<String> {
+    let trimmed = rate_str.trim();
+    if trimmed.is_empty() || trimmed == "0/0" {
+        return None;
+    }
+    if let Some((num_s, den_s)) = trimmed.split_once('/') {
+        let num = num_s.parse::<f64>().ok()?;
+        let den = den_s.parse::<f64>().ok()?;
+        if den <= 0.0 || num <= 0.0 {
+            return None;
+        }
+        let fps = num / den;
+        if (fps - fps.round()).abs() < 0.01 {
+            return Some(format!("{:.0} fps", fps.round()));
+        }
+        return Some(format!("{:.2} fps", fps));
+    }
+    trimmed.parse::<f64>().ok().filter(|v| *v > 0.0).map(|v| format!("{:.2} fps", v))
+}
+
+#[tauri::command]
+async fn inspect_media_info(app: AppHandle, path: String) -> Result<MediaCodecInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p_obj = Path::new(&path);
+        let file_meta = fs::metadata(p_obj);
+        let file_size_bytes = file_meta.map(|m| m.len()).unwrap_or(0);
+        let file_name = p_obj
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&path)
+            .to_string();
+        let ext_lower = p_obj
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let ffprobe = find_binary(&app, "ffprobe");
+        let json: Value = match run_hidden_command(
+            &ffprobe,
+            &[
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                &path,
+            ],
+        ) {
+            Ok(output) if output.status.success() => {
+                serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        };
+
+        let mut container_format = json["format"]["format_long_name"]
+            .as_str()
+            .or_else(|| json["format"]["format_name"].as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let mut duration = json["format"]["duration"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+
+        let mut overall_bitrate_bps = parse_ffprobe_u64(&json["format"]["bit_rate"]);
+
+        let mut has_video = false;
+        let mut video_codec = None;
+        let mut video_codec_long = None;
+        let mut video_profile = None;
+        let mut width = None;
+        let mut height = None;
+        let mut frame_rate = None;
+        let mut video_bitrate_bps = None;
+        let mut pixel_format = None;
+        let mut color_space = None;
+
+        let mut has_audio = false;
+        let mut audio_codec = None;
+        let mut audio_codec_long = None;
+        let mut sample_rate_hz = None;
+        let mut channels = None;
+        let mut channel_layout = None;
+        let mut audio_bitrate_bps = None;
+        let mut bits_per_sample = None;
+
+        let mut streams_summary = Vec::new();
+
+        if let Some(streams) = json["streams"].as_array() {
+            for s in streams {
+                let codec_type = s["codec_type"].as_str().unwrap_or("unknown").to_string();
+                let codec = s["codec_name"].as_str().unwrap_or("unknown").to_string();
+                let is_cover = s["disposition"]["attached_pic"].as_i64() == Some(1);
+                let index = s["index"].as_u64().unwrap_or(0) as usize;
+                let language = s["tags"]["language"]
+                    .as_str()
+                    .unwrap_or("UND")
+                    .to_uppercase();
+                let title = s["tags"]["title"].as_str().unwrap_or("").to_string();
+
+                let details = if codec_type == "video" {
+                    let w = s["width"].as_u64().map(|v| v as u32);
+                    let h = s["height"].as_u64().map(|v| v as u32);
+                    let fps = s["avg_frame_rate"]
+                        .as_str()
+                        .and_then(format_ffprobe_fps)
+                        .or_else(|| s["r_frame_rate"].as_str().and_then(format_ffprobe_fps));
+                    let br = parse_ffprobe_u64(&s["bit_rate"]);
+                    let pix = s["pix_fmt"].as_str().map(|v| v.to_string());
+                    let prof = s["profile"].as_str().map(|v| v.to_string());
+                    let cspace = s["color_space"].as_str().map(|v| v.to_string());
+
+                    if !has_video && !is_cover {
+                        has_video = true;
+                        video_codec = Some(codec.clone());
+                        video_codec_long = s["codec_long_name"].as_str().map(|v| v.to_string());
+                        video_profile = prof.clone();
+                        width = w;
+                        height = h;
+                        frame_rate = fps.clone();
+                        video_bitrate_bps = br;
+                        pixel_format = pix.clone();
+                        color_space = cspace;
+                    }
+                    let res = match (w, h) {
+                        (Some(ww), Some(hh)) => format!("{}x{}", ww, hh),
+                        _ => "Unknown res".to_string(),
+                    };
+                    format!(
+                        "{}{}{}",
+                        res,
+                        fps.as_deref().map(|f| format!(" • {}", f)).unwrap_or_default(),
+                        if is_cover { " • Attached Cover" } else { "" }
+                    )
+                } else if codec_type == "audio" {
+                    let sr = s["sample_rate"]
+                        .as_str()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .or_else(|| s["sample_rate"].as_u64().map(|v| v as u32));
+                    let ch = s["channels"].as_u64().map(|v| v as u32);
+                    let layout = s["channel_layout"].as_str().map(|v| v.to_string());
+                    let br = parse_ffprobe_u64(&s["bit_rate"]);
+                    let bps = s["bits_per_raw_sample"]
+                        .as_str()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .or_else(|| {
+                            s["bits_per_sample"]
+                                .as_u64()
+                                .filter(|&v| v > 0)
+                                .map(|v| v as u32)
+                        });
+
+                    if !has_audio {
+                        has_audio = true;
+                        audio_codec = Some(codec.clone());
+                        audio_codec_long = s["codec_long_name"].as_str().map(|v| v.to_string());
+                        sample_rate_hz = sr;
+                        channels = ch;
+                        channel_layout = layout.clone();
+                        audio_bitrate_bps = br;
+                        bits_per_sample = bps;
+                    }
+                    let sr_str = sr
+                        .map(|hz| format!("{:.1} kHz", (hz as f64) / 1000.0))
+                        .unwrap_or_default();
+                    let ch_str = layout
+                        .or_else(|| ch.map(|c| format!("{} ch", c)))
+                        .unwrap_or_default();
+                    [sr_str, ch_str]
+                        .into_iter()
+                        .filter(|x| !x.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" • ")
+                } else {
+                    title.clone()
+                };
+
+                streams_summary.push(MediaStreamSummary {
+                    index,
+                    codec_type,
+                    codec,
+                    language,
+                    title,
+                    details,
+                });
+            }
+        }
+
+        if json.is_null() || (!has_video && !has_audio) {
+            let native = windows_media_props::probe_native_media_props(p_obj);
+            if container_format.is_empty() {
+                container_format = native
+                    .container_format
+                    .unwrap_or_else(|| {
+                        if ext_lower.is_empty() {
+                            "Media File".to_string()
+                        } else {
+                            format!("{} Container", ext_lower.to_uppercase())
+                        }
+                    });
+            }
+            if duration <= 0.0 {
+                duration = native.duration_sec.unwrap_or(0.0);
+            }
+            if !has_video && (native.width.is_some() || native.video_codec.is_some() || VIDEO_EXTS.contains(&ext_lower.as_str())) {
+                has_video = true;
+            }
+            if width.is_none() {
+                width = native.width;
+            }
+            if height.is_none() {
+                height = native.height;
+            }
+            if frame_rate.is_none() {
+                frame_rate = native.frame_rate;
+            }
+            if video_bitrate_bps.is_none() {
+                video_bitrate_bps = native.video_bitrate_bps;
+            }
+            if video_codec.is_none() {
+                video_codec = native.video_codec;
+            }
+            if !has_audio && (native.sample_rate_hz.is_some() || native.channels.is_some() || native.audio_codec.is_some() || AUDIO_EXTS.contains(&ext_lower.as_str())) {
+                has_audio = true;
+            }
+            if sample_rate_hz.is_none() {
+                sample_rate_hz = native.sample_rate_hz;
+            }
+            if channels.is_none() {
+                channels = native.channels;
+            }
+            if channel_layout.is_none() {
+                channel_layout = channels.map(|ch| match ch {
+                    1 => "mono".to_string(),
+                    2 => "stereo".to_string(),
+                    6 => "5.1".to_string(),
+                    8 => "7.1".to_string(),
+                    _ => format!("{} ch", ch),
+                });
+            }
+            if audio_bitrate_bps.is_none() {
+                audio_bitrate_bps = native.audio_bitrate_bps;
+            }
+            if audio_codec.is_none() {
+                audio_codec = native.audio_codec.or_else(|| {
+                    if AUDIO_EXTS.contains(&ext_lower.as_str()) {
+                        Some(ext_lower.clone())
+                    } else {
+                        None
+                    }
+                });
+            }
+        } else if container_format.is_empty() {
+            container_format = if ext_lower.is_empty() {
+                "Unknown".to_string()
+            } else {
+                ext_lower.to_uppercase()
+            };
+        }
+
+        if overall_bitrate_bps.is_none() && duration > 0.0 && file_size_bytes > 0 {
+            overall_bitrate_bps = Some(((file_size_bytes as f64 * 8.0) / duration).round() as u64);
+        }
+
+        Ok(MediaCodecInfo {
+            file_name,
+            file_path: path,
+            container_format,
+            duration,
+            file_size_bytes,
+            overall_bitrate_bps,
+            has_video,
+            video_codec,
+            video_codec_long,
+            video_profile,
+            width,
+            height,
+            frame_rate,
+            video_bitrate_bps,
+            pixel_format,
+            color_space,
+            has_audio,
+            audio_codec,
+            audio_codec_long,
+            sample_rate_hz,
+            channels,
+            channel_layout,
+            audio_bitrate_bps,
+            bits_per_sample,
+            streams: streams_summary,
+        })
+    })
+    .await
+    .map_err(|e| format!("Media inspect failed: {}", e))?
+}
+
+#[tauri::command]
+async fn check_missing_paths(
+    file_paths: Vec<String>,
+    folder_paths: Vec<String>,
+) -> MissingPathsReport {
+    tauri::async_runtime::spawn_blocking(move || {
+        let missing_files = file_paths
+            .into_iter()
+            .filter(|p| {
+                let path = Path::new(p);
+                !path.exists() || !path.is_file()
+            })
+            .collect();
+        let missing_folders = folder_paths
+            .into_iter()
+            .filter(|p| {
+                let path = Path::new(p);
+                !path.exists() || !path.is_dir()
+            })
+            .collect();
+        MissingPathsReport {
+            missing_files,
+            missing_folders,
+        }
+    })
+    .await
+    .unwrap_or(MissingPathsReport {
+        missing_files: Vec::new(),
+        missing_folders: Vec::new(),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let launch_files = windows_assoc::extract_launch_files_from_args();
+    let forward_paths: Vec<String> = launch_files.iter().map(|f| f.path.clone()).collect();
+    if windows_assoc::try_forward_to_running_instance(&forward_paths) {
+        return;
+    }
+
     tauri::Builder::default()
+        .manage(windows_assoc::LaunchQueue::new(launch_files))
+        .manage(windows_tray::TrayBehaviorState::default())
+        .manage(windows_state::WindowStateManager::default())
+        .manage(windows_watcher::FolderWatcherState::default())
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            windows_state::handle_window_event(window, event);
+            windows_tray::handle_window_event(window, event);
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                windows_watcher::stop_all_watchers(window.app_handle());
+            }
+        })
+        .setup(|app| {
+            windows_assoc::start_single_instance_listener(app.handle().clone());
+            windows_state::restore_window_state(app.handle());
+            windows_taskbar::init(app.handle());
+            let _ = windows_tray::init_tray(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_folders,
             inspect_dropped_paths,
             read_lyrics_for_track,
             read_text_file,
+            save_lyrics_file,
             generate_thumbnail,
             probe_video,
+            probe_audio_metadata,
+            update_audio_metadata,
+            rename_media_file_on_disk,
             extract_subtitle,
-            prepare_video
+            prepare_video,
+            prepare_audio_track,
+            check_missing_paths,
+            windows_assoc::take_launch_files,
+            windows_assoc::get_file_association_status,
+            windows_assoc::register_windows_file_associations,
+            windows_assoc::open_windows_default_apps,
+            windows_assoc::open_external_url,
+            windows_assoc::reveal_in_explorer,
+            windows_taskbar::update_taskbar_media_state,
+            windows_tray::set_tray_behavior,
+            windows_tray::set_display_keep_awake,
+            windows_tray::minimize_main_window,
+            windows_tray::exit_app,
+            windows_tray::set_compact_miniplayer,
+            windows_tray::set_always_on_top,
+            windows_tray::start_window_drag,
+            windows_state::set_restore_window_state_enabled,
+            inspect_media_info,
+            media_converter::check_ffmpeg_status,
+            media_converter::convert_media_file,
+            media_converter::save_converted_bytes,
+            media_converter::trim_video_clip,
+            media_converter::save_snapshot_image,
+            windows_hotkeys::set_global_hotkeys,
+            windows_drives::list_removable_drives,
+            windows_drives::scan_removable_drive,
+            windows_watcher::watch_library_folders
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod subtitle_tests {
+    use super::*;
+
+    #[test]
+    fn converts_ass_dialogues_to_valid_webvtt() {
+        let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\an8}Hello,\\Nworld!\n";
+        let vtt = ass_to_vtt(ass);
+        assert!(vtt.starts_with("WEBVTT"));
+        assert!(vtt.contains("00:00:01.500 --> 00:00:04.250"));
+        assert!(vtt.contains("Hello,\nworld!"));
+        assert!(!vtt.contains("\\an8"));
+    }
+
+    #[test]
+    fn matches_external_srt_vtt_ass_by_base_filename() {
+        assert_eq!(
+            is_matching_external_subtitle("movie", Path::new("movie.ass")),
+            Some((true, "ass".to_string()))
+        );
+        assert_eq!(
+            is_matching_external_subtitle("movie", Path::new("movie.en.srt")),
+            Some((false, "srt".to_string()))
+        );
+        assert_eq!(
+            is_matching_external_subtitle("toy", Path::new("toystory.srt")),
+            None
+        );
+    }
 }

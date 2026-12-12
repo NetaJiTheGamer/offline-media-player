@@ -1,5 +1,6 @@
 {
-  "name": "tauri-app",
+  "name": "vmp-viper-media-player",
+  "description": "VMP - Viper Media Player",
   "private": true,
   "version": "0.1.0",
   "type": "module",
