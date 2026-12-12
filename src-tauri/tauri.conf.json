@@ -76,9 +76,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGMTBCOTM3NURFMDNCOUMKUldTY08rQmRON2tRWHhpQzZlbWptcGNEMkx0ZHZ0azIyMzJMMzJ5TXZVZjA3TUkwdGN0aCt5VGoK",
       "endpoints": [
-        "https://github.com/YOUR_GITHUB_USERNAME/YOUR_REPO_NAME/releases/latest/download/latest.json"
+        "https://github.com/NetaJiTheGamer/offline-media-player/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

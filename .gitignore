@@ -11,6 +11,12 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+*.key
+
+# Tauri & bundled binaries
+src-tauri/target
+src-tauri/resources/*.exe
 
 # Editor directories and files
 .vscode/*
