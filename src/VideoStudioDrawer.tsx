@@ -304,8 +304,16 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
           maxBin = Math.max(maxBin, rBins[i], gBins[i], bBins[i]);
         }
 
+        const cs = getComputedStyle(document.documentElement);
+        const scopeBg = cs.getPropertyValue("--bg-app").trim() || cs.getPropertyValue("--panel-bg").trim() || "#0b0b0e";
+        const borderCol = cs.getPropertyValue("--border").trim() || "rgba(255,255,255,0.1)";
+        const borderStrong = cs.getPropertyValue("--border-strong").trim() || "rgba(255,255,255,0.16)";
+        const textCol = cs.getPropertyValue("--text-primary").trim() || cs.getPropertyValue("--text").trim() || "#f1f5f9";
+        const mutedCol = cs.getPropertyValue("--text-muted").trim() || cs.getPropertyValue("--muted").trim() || "#94a3b8";
+        const isLightTheme = document.documentElement.dataset.themeMode === "light";
+
         ctx.clearRect(0, 0, w, h);
-        ctx.fillStyle = "#0b0b0e";
+        ctx.fillStyle = scopeBg;
         ctx.fillRect(0, 0, w, h);
 
         const halfW = Math.floor(w * 0.5) - 3;
@@ -313,7 +321,8 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
         const wfW = w - wfX0;
 
         // Subtle gridlines on both halves
-        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.strokeStyle = borderCol;
+        ctx.globalAlpha = 0.6;
         ctx.lineWidth = 1;
         [0.25, 0.5, 0.75].forEach((frac) => {
           const gy = Math.round(h * frac) + 0.5;
@@ -324,14 +333,15 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
           ctx.lineTo(w, gy);
           ctx.stroke();
         });
+        ctx.globalAlpha = 1;
 
         // Divider between Histogram and Waveform
-        ctx.fillStyle = "rgba(255,255,255,0.12)";
+        ctx.fillStyle = borderStrong;
         ctx.fillRect(halfW + 2, 0, 1, h);
 
         // Draw RGB overlaid histogram on Left
         ctx.save();
-        ctx.globalCompositeOperation = "screen";
+        ctx.globalCompositeOperation = isLightTheme ? "source-over" : "screen";
         const drawHistChannel = (bins: Uint16Array, stroke: string, fill: string) => {
           ctx.beginPath();
           ctx.moveTo(0, h);
@@ -355,19 +365,21 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
         ctx.restore();
 
         // Draw Luminance Waveform on Right
+        ctx.fillStyle = textCol;
+        ctx.globalAlpha = isLightTheme ? 0.34 : 0.24;
         for (let sx = 0; sx < sw; sx += 2) {
           const px = wfX0 + Math.floor((sx / (sw - 1)) * (wfW - 1));
           for (let sy = 0; sy < sh; sy += 2) {
             const idx = (sy * sw + sx) * 4;
             const luma = 0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2];
             const py = h - 4 - Math.round((luma / 255) * (h - 16));
-            ctx.fillStyle = "rgba(241, 245, 249, 0.24)";
             ctx.fillRect(px, py, 2, 1.5);
           }
         }
+        ctx.globalAlpha = 1;
 
         // Scope headers
-        ctx.fillStyle = "rgba(255,255,255,0.55)";
+        ctx.fillStyle = mutedCol;
         ctx.font = '700 9px "Segoe UI", sans-serif';
         ctx.fillText("RGB HISTOGRAM", 6, 11);
         ctx.fillText("LUMA WAVEFORM", wfX0 + 6, 11);

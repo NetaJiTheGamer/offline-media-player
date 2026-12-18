@@ -1907,6 +1907,9 @@ pub fn run() {
         .setup(|app| {
             windows_assoc::start_single_instance_listener(app.handle().clone());
             windows_state::restore_window_state(app.handle());
+            if let Some(main_win) = app.get_webview_window("main") {
+                windows_tray::apply_window_corner_preference(&main_win, true);
+            }
             windows_taskbar::init(app.handle());
             let _ = windows_tray::init_tray(app.handle());
             Ok(())

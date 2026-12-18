@@ -24,6 +24,7 @@ import {
   mergeVideoStudioProfile,
 } from "./videoStudioConfig";
 import { VideoStudioDrawer } from "./VideoStudioDrawer";
+import { TransportPreviewItem, TransportPreviewTrigger } from "./TransportPreviewPopover";
 
 export type VideoAspectPreset = "auto" | "16:9" | "21:9" | "2.39:1" | "fit" | "fill";
 
@@ -88,6 +89,10 @@ export interface VideoPlayerHandle {
   seekTo: (time: number) => void;
   seekBy: (delta: number) => void;
   toggleMute: () => void;
+  setVolume?: (volume: number) => void;
+  setMuted?: (muted: boolean) => void;
+  setPlaybackRate?: (rate: number) => void;
+  toggleFullscreen?: () => void;
   getMediaDimensions?: () => { width: number; height: number; duration: number };
   getCurrentTime?: () => number;
   getAnalyser?: () => AnalyserNode | null;
@@ -178,6 +183,9 @@ interface IgneelVideoPlayerProps {
   onToggleWindowAlwaysOnTop?: () => void;
   nextVideoTitle?: string;
   nextEpisodeLabel?: string | null;
+  prevVideoPreview?: TransportPreviewItem | null;
+  nextVideoPreview?: TransportPreviewItem | null;
+  onVolumeSync?: (volume: number, muted: boolean) => void;
 }
 
 type SettingsView = "main" | "speed" | "audio" | "subs" | "sub_style" | "enhance" | "geometry";
@@ -427,7 +435,7 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       audioPipelines.set(el, pipe);
     }
 
-    if (pipe.ctx.state === "suspended") pipe.ctx.resume().catch(() => {});
+    if (pipe.ctx.state === "suspended") pipe.ctx.resume().catch(() => { });
 
     const dsp = config.dsp;
     const eqStages = dsp ? getActiveEqStages(dsp) : [];
@@ -611,11 +619,11 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       pipe.lastSinkId = targetSink;
       const ctxWithSink = pipe.ctx as unknown as { setSinkId?: (id: string) => Promise<void> };
       if (typeof ctxWithSink.setSinkId === "function") {
-        ctxWithSink.setSinkId(targetSink).catch(() => {});
+        ctxWithSink.setSinkId(targetSink).catch(() => { });
       } else {
         const elWithSink = el as unknown as { setSinkId?: (id: string) => Promise<void> };
         if (typeof elWithSink.setSinkId === "function") {
-          elWithSink.setSinkId(targetSink).catch(() => {});
+          elWithSink.setSinkId(targetSink).catch(() => { });
         }
       }
     }
@@ -689,7 +697,7 @@ export default function IgneelVideoPlayer({
   videoHardwareDecoding = true,
   windowAlwaysOnTop = false,
   onToggleWindowAlwaysOnTop,
-  nextVideoTitle, nextEpisodeLabel,
+  nextVideoTitle, nextEpisodeLabel, prevVideoPreview, nextVideoPreview, onVolumeSync,
 }: IgneelVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1183,7 +1191,8 @@ export default function IgneelVideoPlayer({
       localStorage.setItem("vmp_video_volume", String(volume));
       localStorage.setItem("vmp_video_muted", String(muted));
     } catch { /* ignore */ }
-  }, [volume, muted]);
+    onVolumeSync?.(volume, muted);
+  }, [volume, muted, onVolumeSync]);
 
   useEffect(() => {
     if (!videoRef.current) return;
@@ -1227,7 +1236,7 @@ export default function IgneelVideoPlayer({
     if (!v) return;
     applyAudioPipeline(v, audioConfig);
     if (v.paused) {
-      v.play().catch(() => {});
+      v.play().catch(() => { });
       setPlaying(true);
       triggerBezel("play");
     } else {
@@ -1359,6 +1368,12 @@ export default function IgneelVideoPlayer({
     });
   }, [introOutroSkipEnabled, introSkipSeconds, outroSkipSeconds, duration, currentTime, seekBy]);
 
+  const toggleFullscreen = useCallback(() => {
+    if (!containerRef.current) return;
+    if (!document.fullscreenElement) containerRef.current.requestFullscreen().catch(() => { });
+    else document.exitFullscreen().catch(() => { });
+  }, []);
+
   useEffect(() => {
     if (!playerControlRef) return;
     playerControlRef.current = {
@@ -1366,7 +1381,7 @@ export default function IgneelVideoPlayer({
         const v = videoRef.current;
         if (!v) return;
         applyAudioPipeline(v, audioConfig);
-        v.play().catch(() => {});
+        v.play().catch(() => { });
         setPlaying(true);
         syncPosition();
       },
@@ -1392,6 +1407,25 @@ export default function IgneelVideoPlayer({
         setMuted((m) => !m);
         wakeControls();
       },
+      setVolume: (nextVol: number) => {
+        const clamped = Math.max(0, Math.min(1, nextVol));
+        setVolume(clamped);
+        if (clamped > 0) setMuted(false);
+        wakeControls();
+      },
+      setMuted: (nextMuted: boolean) => {
+        setMuted(nextMuted);
+        wakeControls();
+      },
+      setPlaybackRate: (nextRate: number) => {
+        const clamped = Math.max(0.25, Math.min(3, nextRate));
+        setPlaybackRate(clamped);
+        if (videoRef.current) videoRef.current.playbackRate = clamped;
+        wakeControls();
+      },
+      toggleFullscreen: () => {
+        toggleFullscreen();
+      },
       getMediaDimensions: () => ({
         width: videoRef.current?.videoWidth || 0,
         height: videoRef.current?.videoHeight || 0,
@@ -1403,13 +1437,7 @@ export default function IgneelVideoPlayer({
     return () => {
       playerControlRef.current = null;
     };
-  }, [playerControlRef, audioConfig, seekTo, seekBy, syncPosition, onPositionSync, wakeControls]);
-
-  const toggleFullscreen = useCallback(() => {
-    if (!containerRef.current) return;
-    if (!document.fullscreenElement) containerRef.current.requestFullscreen().catch(() => {});
-    else document.exitFullscreen().catch(() => {});
-  }, []);
+  }, [playerControlRef, audioConfig, seekTo, seekBy, syncPosition, onPositionSync, wakeControls, toggleFullscreen]);
 
   const togglePiP = async () => {
     const v = videoRef.current;
@@ -1831,36 +1859,36 @@ export default function IgneelVideoPlayer({
               </defs>
             </svg>
           )}
-        {loadingVideo ? (
-          <div className="ytp-loading-overlay">
-            <div className="ytp-spinner" />
-            <span>Optimizing video stream...</span>
-          </div>
-        ) : (() => {
-          const isQuarterTurn = rotationDeg === 90 || rotationDeg === 270;
-          const cw = containerRef.current?.clientWidth || 16;
-          const ch = containerRef.current?.clientHeight || 9;
-          const vw = videoRef.current?.videoWidth || 16;
-          const vh = videoRef.current?.videoHeight || 9;
-          const rotateFit = isQuarterTurn
-            ? Math.min(cw / Math.max(1, vh), ch / Math.max(1, vw)) / Math.min(cw / Math.max(1, vw), ch / Math.max(1, vh))
-            : 1;
-          const autoCropScale = activeStudioProfile.autoCropBlackBars && detectedCropZoom ? detectedCropZoom : 1;
-          const totalScale = +(zoomLevel * autoCropScale * (Number.isFinite(rotateFit) && rotateFit > 0 ? Math.min(rotateFit, 1.5) : 1)).toFixed(4);
-          const rawTransform =
-            panOffset.x !== 0 || panOffset.y !== 0 || totalScale !== 1 || rotationDeg !== 0 || flipHorizontal
-              ? `translate(${panOffset.x}px, ${panOffset.y}px) scale(${totalScale}) rotate(${rotationDeg}deg) scaleX(${flipHorizontal ? -1 : 1})`
-              : undefined;
-          const videoTransform = rawTransform
-            ? videoHardwareDecoding
-              ? `${rawTransform} translateZ(0)`
-              : rawTransform
-            : videoHardwareDecoding
-            ? "translateZ(0)"
-            : undefined;
-          const aspectBoxStyle: React.CSSProperties =
-            aspectPreset === "16:9" || aspectPreset === "21:9" || aspectPreset === "2.39:1"
-              ? {
+          {loadingVideo ? (
+            <div className="ytp-loading-overlay">
+              <div className="ytp-spinner" />
+              <span>Optimizing video stream...</span>
+            </div>
+          ) : (() => {
+            const isQuarterTurn = rotationDeg === 90 || rotationDeg === 270;
+            const cw = containerRef.current?.clientWidth || 16;
+            const ch = containerRef.current?.clientHeight || 9;
+            const vw = videoRef.current?.videoWidth || 16;
+            const vh = videoRef.current?.videoHeight || 9;
+            const rotateFit = isQuarterTurn
+              ? Math.min(cw / Math.max(1, vh), ch / Math.max(1, vw)) / Math.min(cw / Math.max(1, vw), ch / Math.max(1, vh))
+              : 1;
+            const autoCropScale = activeStudioProfile.autoCropBlackBars && detectedCropZoom ? detectedCropZoom : 1;
+            const totalScale = +(zoomLevel * autoCropScale * (Number.isFinite(rotateFit) && rotateFit > 0 ? Math.min(rotateFit, 1.5) : 1)).toFixed(4);
+            const rawTransform =
+              panOffset.x !== 0 || panOffset.y !== 0 || totalScale !== 1 || rotationDeg !== 0 || flipHorizontal
+                ? `translate(${panOffset.x}px, ${panOffset.y}px) scale(${totalScale}) rotate(${rotationDeg}deg) scaleX(${flipHorizontal ? -1 : 1})`
+                : undefined;
+            const videoTransform = rawTransform
+              ? videoHardwareDecoding
+                ? `${rawTransform} translateZ(0)`
+                : rawTransform
+              : videoHardwareDecoding
+                ? "translateZ(0)"
+                : undefined;
+            const aspectBoxStyle: React.CSSProperties =
+              aspectPreset === "16:9" || aspectPreset === "21:9" || aspectPreset === "2.39:1"
+                ? {
                   aspectRatio: aspectPreset === "16:9" ? "16 / 9" : aspectPreset === "21:9" ? "21 / 9" : "2.39 / 1",
                   width: "100%",
                   height: "auto",
@@ -1868,340 +1896,337 @@ export default function IgneelVideoPlayer({
                   maxHeight: "100%",
                   objectFit: "fill",
                 }
-              : {
+                : {
                   width: "100%",
                   height: "100%",
                   objectFit: aspectPreset === "fill" ? "cover" : "contain",
                 };
 
-          return (
-            <div
-              ref={videoStageRef}
-              className={`ytp-video-stage ${zoomLevel > 1.01 ? "pannable" : ""}`}
-              onMouseDown={handleStageMouseDown}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (suppressNextContextMenuRef.current) {
-                  suppressNextContextMenuRef.current = false;
-                  return;
-                }
-                const vp = containerRef.current?.getBoundingClientRect();
-                const x = vp ? Math.max(8, Math.min(vp.width - 240, e.clientX - vp.left)) : 120;
-                const y = vp ? Math.max(8, Math.min(vp.height - 340, e.clientY - vp.top)) : 60;
-                setSettingsOpen(false);
-                setSubsOpen(false);
-                setBookmarksOpen(false);
-                setToolsOpen(false);
-                setCanvasMenu({ x, y, sub: null });
-              }}
-            >
-              <video
-                ref={videoRef}
-                key={src}
-                src={src}
-                autoPlay
-                playsInline
-                preload="auto"
-                crossOrigin="anonymous"
-                className="ytp-video"
-                style={{
-                  ...aspectBoxStyle,
-                  filter: effectiveVideoFilterCss,
-                  transform: videoTransform,
-                }}
-                onMouseDown={handleVideoPanStart}
-                onError={onPlaybackError}
-                onCanPlay={() => {
-                  if (videoRef.current && videoRef.current.paused && playing) {
-                    videoRef.current.play().catch(() => {});
-                  }
-                }}
-                onClick={() => {
-                  if (suppressNextClickRef.current) {
-                    suppressNextClickRef.current = false;
+            return (
+              <div
+                ref={videoStageRef}
+                className={`ytp-video-stage ${zoomLevel > 1.01 ? "pannable" : ""}`}
+                onMouseDown={handleStageMouseDown}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (suppressNextContextMenuRef.current) {
+                    suppressNextContextMenuRef.current = false;
                     return;
                   }
-                  if (canvasMenu) {
-                    setCanvasMenu(null);
-                    return;
-                  }
-                  if (isMiniplayer) { togglePlay(); return; }
+                  const vp = containerRef.current?.getBoundingClientRect();
+                  const x = vp ? Math.max(8, Math.min(vp.width - 240, e.clientX - vp.left)) : 120;
+                  const y = vp ? Math.max(8, Math.min(vp.height - 340, e.clientY - vp.top)) : 60;
                   setSettingsOpen(false);
                   setSubsOpen(false);
                   setBookmarksOpen(false);
                   setToolsOpen(false);
-                  togglePlay();
+                  setCanvasMenu({ x, y, sub: null });
                 }}
-            onDoubleClick={(e) => {
-              if (isMiniplayer) { onExpandMiniplayer(); return; }
-              const rect = e.currentTarget.getBoundingClientRect();
-              const x = e.clientX - rect.left;
-              if (x < rect.width * 0.33) seekBy(-seekStep);
-              else if (x > rect.width * 0.66) seekBy(seekStep);
-              else toggleFullscreen();
-            }}
-            onPlay={() => { setPlaying(true); applyAudioPipeline(videoRef.current, audioConfig); syncPosition(); }}
-            onPause={() => { setPlaying(false); syncPosition(); }}
-            onSeeked={() => { syncPosition(); refreshSubtitleLines(); }}
-            onRateChange={syncPosition}
-            onTimeUpdate={() => {
-              const v = videoRef.current;
-              if (!v || videoScrubbingRef.current) return;
-              if (abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a + 0.25 && v.currentTime >= abLoop.b) {
-                v.currentTime = abLoop.a;
-                setCurrentTime(abLoop.a);
-                refreshSubtitleLines();
-                return;
-              }
-              setCurrentTime(v.currentTime);
-              if (v.buffered.length > 0) setBuffered(v.buffered.end(v.buffered.length - 1));
-              refreshSubtitleLines();
-              onProgressTick?.(v.currentTime || 0, v.duration || 0);
-            }}
-            onLoadedMetadata={() => {
-              const v = videoRef.current;
-              if (!v) return;
-              setDuration(v.duration);
-              v.playbackRate = playbackRate;
-              const vPitch = v as unknown as { preservesPitch?: boolean; webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean };
-              vPitch.preservesPitch = preservesPitch;
-              vPitch.webkitPreservesPitch = preservesPitch;
-              vPitch.mozPreservesPitch = preservesPitch;
-              v.volume = muted ? 0 : volume;
-              if (resumeTimeRef.current > 0 && resumeTimeRef.current < v.duration) {
-                v.currentTime = resumeTimeRef.current;
-                resumeTimeRef.current = 0;
-              } else if (initialResumeTime > 0 && initialResumeTime < v.duration - 2) {
-                v.currentTime = initialResumeTime;
-                setCurrentTime(initialResumeTime);
-              }
-              syncPosition();
-              onProgressTick?.(v.currentTime || 0, v.duration || 0);
-              v.play().catch(() => {});
-            }}
-            onEnded={() => {
-              if (!loop) {
-                onVideoEnded?.();
-                if (autoPlayNext && hasNext) onNext();
-              }
-            }}
-          >
-            {activeSubUrl && (
-              <track
-                ref={trackRef}
-                key={`p_${activeSubUrl}`}
-                kind="subtitles"
-                src={activeSubUrl}
-                default
-                onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
-              />
-            )}
-            {secondarySubUrl && (
-              <track
-                ref={secondaryTrackRef}
-                key={`s_${secondarySubUrl}`}
-                kind="subtitles"
-                src={secondarySubUrl}
-                default
-                onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
-              />
-            )}
-              </video>
-              {studioSplitEnabled && !isMiniplayer && (
-                <>
-                  <canvas
-                    ref={splitCanvasRef}
-                    className="ytp-split-before-canvas"
-                    style={{
-                      ...aspectBoxStyle,
-                      transform: videoTransform,
-                      clipPath: `inset(0 ${100 - studioSplitPct}% 0 0)`,
-                    }}
-                  />
-                  <div
-                    className="ytp-split-divider"
-                    style={{ left: `${studioSplitPct}%` }}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      splitDragActiveRef.current = true;
-                      const stageEl = videoStageRef.current;
-                      const updatePct = (clientX: number) => {
-                        if (!stageEl) return;
-                        const r = stageEl.getBoundingClientRect();
-                        if (r.width <= 0) return;
-                        setStudioSplitPct(Math.max(4, Math.min(96, ((clientX - r.left) / r.width) * 100)));
-                      };
-                      const onMove = (ev: PointerEvent | MouseEvent) => updatePct(ev.clientX);
-                      const onUp = () => {
-                        splitDragActiveRef.current = false;
-                        window.removeEventListener("mousemove", onMove);
-                        window.removeEventListener("mouseup", onUp);
-                      };
-                      window.addEventListener("mousemove", onMove);
-                      window.addEventListener("mouseup", onUp);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span className="ytp-split-tag before">Before</span>
-                    <div className="ytp-split-handle">
-                      <Columns2 size={13} />
-                    </div>
-                    <span className="ytp-split-tag after">After</span>
-                  </div>
-                </>
-              )}
-            </div>
-          );
-        })()}
-
-        {isMiniplayer ? (
-          <div className={`miniplayer-overlay ${isCompactWindow ? "compact-window" : ""} ${!playing ? "paused-idle" : ""}`} onClick={(e) => e.stopPropagation()}>
-            <div className="miniplayer-top drag-handle" onMouseDown={onMiniplayerDragStart} onDoubleClick={onExpandMiniplayer} title="Drag to move • Double-click to expand">
-              <GripHorizontal size={15} className="drag-grip-icon" />
-              <span className="miniplayer-title">{title}</span>
-              <div className="miniplayer-actions" onMouseDown={(e) => e.stopPropagation()}>
-                {isCompactWindow && onToggleCompactAlwaysOnTop && (
-                  <button
-                    className={`miniplayer-btn ${compactAlwaysOnTop ? "pinned" : ""}`}
-                    onClick={onToggleCompactAlwaysOnTop}
-                    title={compactAlwaysOnTop ? "Always on top: ON" : "Always on top: OFF"}
-                  >
-                    {compactAlwaysOnTop ? <Pin size={13} /> : <PinOff size={13} />}
-                  </button>
-                )}
-                <button className="miniplayer-btn" onClick={onExpandMiniplayer} title="Expand to full player">
-                  <Maximize2 size={14} />
-                </button>
-                <button className="miniplayer-btn" onClick={onCloseMiniplayer} title={isCompactWindow ? "Exit mini-player" : "Close popup"}>
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <div className="miniplayer-bottom-stack">
-              <div
-                className="miniplayer-bar interactive"
-                draggable={false}
-                onDragStart={(e) => e.preventDefault()}
-                onPointerDown={handleMiniProgressPointerDown}
-                title="Drag or click to seek"
               >
-                <div className="miniplayer-bar-fill" style={{ width: `${progressPct}%` }} />
-              </div>
-              <div className="miniplayer-bottom">
-                <div className="miniplayer-transport">
-                  <button className="miniplayer-ctrl-btn" disabled={!hasPrev} onClick={onPrev} title="Previous">
-                    <SkipBack size={14} fill="#fff" />
-                  </button>
-                  <button className="miniplayer-play" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
-                    {playing ? <Pause size={15} fill="#fff" /> : <Play size={15} fill="#fff" />}
-                  </button>
-                  <button className="miniplayer-ctrl-btn" disabled={!hasNext} onClick={onNext} title="Next">
-                    <SkipForward size={14} fill="#fff" />
-                  </button>
-                </div>
-                <span className="miniplayer-time">{formatTime(currentTime)}</span>
-                <div className="miniplayer-vol" ref={miniVolRef}>
-                  <button className="miniplayer-ctrl-btn" onClick={() => setMuted((m) => !m)} title={muted ? "Unmute" : "Mute"}>
-                    {muted || volume === 0 ? <VolumeX size={14} /> : volume < 0.5 ? <Volume1 size={14} /> : <Volume2 size={14} />}
-                  </button>
-                  <input
-                    type="range"
-                    className="miniplayer-vol-slider"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => { setMuted(false); setVolume(Number(e.target.value)); }}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="ytp-top-gradient">
-              <span className="ytp-top-title">{title}</span>
-              {activeChapter && <span className="ytp-top-chapter">• {activeChapter.title}</span>}
-            </div>
-
-            {bezel && (
-              <div key={bezel.id} className={`ytp-bezel ${bezel.type === "back" ? "left" : bezel.type === "fwd" ? "right" : "center"}`}>
-                {bezel.type === "play" && <Play size={34} fill="#fff" />}
-                {bezel.type === "pause" && <Pause size={34} fill="#fff" />}
-                {bezel.type === "back" && <div className="ytp-seek-badge"><RotateCcw size={26} /><span>-{seekStep}s</span></div>}
-                {bezel.type === "fwd" && <div className="ytp-seek-badge"><RotateCw size={26} /><span>+{seekStep}s</span></div>}
-              </div>
-            )}
-
-            {snapFlashId && <div key={snapFlashId} className="ytp-snap-flash" />}
-
-            {holdSpeedActive && (
-              <div className="ytp-hold-speed-pill">
-                <FastForward size={14} />
-                <span>2x Speed</span>
-              </div>
-            )}
-
-            {statusOsd && (
-              <div key={statusOsd.id} className="ytp-status-osd">
-                {statusOsd.text}
-              </div>
-            )}
-
-            {!isMiniplayer && introOutroSkipEnabled && !introDismissed && duration > Math.min(introSkipSeconds, outroSkipSeconds) + 25 && (() => {
-              const inIntroWindow = currentTime >= 0.5 && currentTime <= Math.max(180, introSkipSeconds + 90);
-              const outroThreshold = Math.max(75, outroSkipSeconds + 25);
-              const inOutroWindow = duration > 150 && currentTime >= duration - outroThreshold;
-              if (!inIntroWindow && !inOutroWindow) return null;
-              return (
-                <div className="ytp-skip-overlay-pill" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="ytp-skip-overlay-action"
-                    onClick={() => (inOutroWindow && hasNext ? onNext() : skipIntroOutro())}
-                    title={
-                      inOutroWindow && hasNext
-                        ? `Play next: ${nextVideoTitle || "Next episode"}`
-                        : inOutroWindow
-                        ? `Skip Outro +${outroSkipSeconds}s (N)`
-                        : `Skip Intro +${introSkipSeconds}s (N)`
+                <video
+                  ref={videoRef}
+                  key={src}
+                  src={src}
+                  autoPlay
+                  playsInline
+                  preload="auto"
+                  crossOrigin="anonymous"
+                  className="ytp-video"
+                  style={{
+                    ...aspectBoxStyle,
+                    filter: effectiveVideoFilterCss,
+                    transform: videoTransform,
+                  }}
+                  onMouseDown={handleVideoPanStart}
+                  onError={onPlaybackError}
+                  onCanPlay={() => {
+                    if (videoRef.current && videoRef.current.paused && playing) {
+                      videoRef.current.play().catch(() => { });
                     }
-                  >
-                    {inOutroWindow && hasNext ? (
-                      <>
-                        <SkipForward size={14} fill="currentColor" />
-                        <span>Skip Outro • {nextEpisodeLabel ? `Next ${nextEpisodeLabel}` : "Next Episode"}</span>
-                      </>
-                    ) : inOutroWindow ? (
-                      <>
-                        <FastForward size={14} />
-                        <span>Skip Outro +{outroSkipSeconds}s</span>
-                      </>
-                    ) : (
-                      <>
-                        <FastForward size={14} />
-                        <span>Skip Intro +{introSkipSeconds}s</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="ytp-skip-overlay-dismiss"
-                    onClick={() => setIntroDismissed(true)}
-                    title="Hide overlay for this video"
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })()}
+                  }}
+                  onClick={() => {
+                    if (suppressNextClickRef.current) {
+                      suppressNextClickRef.current = false;
+                      return;
+                    }
+                    if (canvasMenu) {
+                      setCanvasMenu(null);
+                      return;
+                    }
+                    if (isMiniplayer) { togglePlay(); return; }
+                    setSettingsOpen(false);
+                    setSubsOpen(false);
+                    setBookmarksOpen(false);
+                    setToolsOpen(false);
+                    togglePlay();
+                  }}
+                  onDoubleClick={(e) => {
+                    if (isMiniplayer) { onExpandMiniplayer(); return; }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.clientX - rect.left;
+                    if (x < rect.width * 0.33) seekBy(-seekStep);
+                    else if (x > rect.width * 0.66) seekBy(seekStep);
+                    else toggleFullscreen();
+                  }}
+                  onPlay={() => { setPlaying(true); applyAudioPipeline(videoRef.current, audioConfig); syncPosition(); }}
+                  onPause={() => { setPlaying(false); syncPosition(); }}
+                  onSeeked={() => { syncPosition(); refreshSubtitleLines(); }}
+                  onRateChange={syncPosition}
+                  onTimeUpdate={() => {
+                    const v = videoRef.current;
+                    if (!v || videoScrubbingRef.current) return;
+                    if (abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a + 0.25 && v.currentTime >= abLoop.b) {
+                      v.currentTime = abLoop.a;
+                      setCurrentTime(abLoop.a);
+                      refreshSubtitleLines();
+                      return;
+                    }
+                    setCurrentTime(v.currentTime);
+                    if (v.buffered.length > 0) setBuffered(v.buffered.end(v.buffered.length - 1));
+                    refreshSubtitleLines();
+                    onProgressTick?.(v.currentTime || 0, v.duration || 0);
+                  }}
+                  onLoadedMetadata={() => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    setDuration(v.duration);
+                    v.playbackRate = playbackRate;
+                    const vPitch = v as unknown as { preservesPitch?: boolean; webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean };
+                    vPitch.preservesPitch = preservesPitch;
+                    vPitch.webkitPreservesPitch = preservesPitch;
+                    vPitch.mozPreservesPitch = preservesPitch;
+                    v.volume = muted ? 0 : volume;
+                    if (resumeTimeRef.current > 0 && resumeTimeRef.current < v.duration) {
+                      v.currentTime = resumeTimeRef.current;
+                      resumeTimeRef.current = 0;
+                    } else if (initialResumeTime > 0 && initialResumeTime < v.duration - 2) {
+                      v.currentTime = initialResumeTime;
+                      setCurrentTime(initialResumeTime);
+                    }
+                    syncPosition();
+                    onProgressTick?.(v.currentTime || 0, v.duration || 0);
+                    v.play().catch(() => { });
+                  }}
+                  onEnded={() => {
+                    if (!loop) {
+                      onVideoEnded?.();
+                      if (autoPlayNext && hasNext) onNext();
+                    }
+                  }}
+                >
+                  {activeSubUrl && (
+                    <track
+                      ref={trackRef}
+                      key={`p_${activeSubUrl}`}
+                      kind="subtitles"
+                      src={activeSubUrl}
+                      default
+                      onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
+                    />
+                  )}
+                  {secondarySubUrl && (
+                    <track
+                      ref={secondaryTrackRef}
+                      key={`s_${secondarySubUrl}`}
+                      kind="subtitles"
+                      src={secondarySubUrl}
+                      default
+                      onLoad={() => applySubtitleCueOffset(subtitleOffsetMs)}
+                    />
+                  )}
+                </video>
+                {studioSplitEnabled && !isMiniplayer && (
+                  <>
+                    <canvas
+                      ref={splitCanvasRef}
+                      className="ytp-split-before-canvas"
+                      style={{
+                        ...aspectBoxStyle,
+                        transform: videoTransform,
+                        clipPath: `inset(0 ${100 - studioSplitPct}% 0 0)`,
+                      }}
+                    />
+                    <div
+                      className="ytp-split-divider"
+                      style={{ left: `${studioSplitPct}%` }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        splitDragActiveRef.current = true;
+                        const stageEl = videoStageRef.current;
+                        const updatePct = (clientX: number) => {
+                          if (!stageEl) return;
+                          const r = stageEl.getBoundingClientRect();
+                          if (r.width <= 0) return;
+                          setStudioSplitPct(Math.max(4, Math.min(96, ((clientX - r.left) / r.width) * 100)));
+                        };
+                        const onMove = (ev: PointerEvent | MouseEvent) => updatePct(ev.clientX);
+                        const onUp = () => {
+                          splitDragActiveRef.current = false;
+                          window.removeEventListener("mousemove", onMove);
+                          window.removeEventListener("mouseup", onUp);
+                        };
+                        window.addEventListener("mousemove", onMove);
+                        window.addEventListener("mouseup", onUp);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span className="ytp-split-tag before">Before</span>
+                      <div className="ytp-split-handle">
+                        <Columns2 size={13} />
+                      </div>
+                      <span className="ytp-split-tag after">After</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
 
-            {(secondarySubLines.length > 0 || primarySubLines.length > 0) && (() => {
-              const o = subtitleStyle.outlineSize;
-              const outlineShadow = o > 0
-                ? [
+          {isMiniplayer ? (
+            isCompactWindow ? null : (
+              <div className={`miniplayer-overlay ${!playing ? "paused-idle" : ""}`} onClick={(e) => e.stopPropagation()}>
+                <div className="miniplayer-top drag-handle" onMouseDown={onMiniplayerDragStart} onDoubleClick={onExpandMiniplayer} title="Drag to move • Double-click to expand">
+                  <GripHorizontal size={15} className="drag-grip-icon" />
+                  <span className="miniplayer-title">{title}</span>
+                  <div className="miniplayer-actions" onMouseDown={(e) => e.stopPropagation()}>
+                    <button className="miniplayer-btn" onClick={onExpandMiniplayer} title="Expand to full player">
+                      <Maximize2 size={14} />
+                    </button>
+                    <button className="miniplayer-btn" onClick={onCloseMiniplayer} title="Close popup">
+                      <X size={15} />
+                    </button>
+                  </div>
+                </div>
+                <div className="miniplayer-bottom-stack">
+                  <div
+                    className="miniplayer-bar interactive"
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                    onPointerDown={handleMiniProgressPointerDown}
+                    title="Drag or click to seek"
+                  >
+                    <div className="miniplayer-bar-fill" style={{ width: `${progressPct}%` }} />
+                  </div>
+                  <div className="miniplayer-bottom">
+                    <div className="miniplayer-transport">
+                      <TransportPreviewTrigger preview={prevVideoPreview} preferredSide="top">
+                        <button className="miniplayer-ctrl-btn" disabled={!hasPrev} onClick={onPrev} aria-label="Previous video">
+                          <SkipBack size={14} fill="currentColor" />
+                        </button>
+                      </TransportPreviewTrigger>
+                      <button className="miniplayer-play" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
+                        {playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+                      </button>
+                      <TransportPreviewTrigger preview={nextVideoPreview} preferredSide="top">
+                        <button className="miniplayer-ctrl-btn" disabled={!hasNext} onClick={onNext} aria-label="Next video">
+                          <SkipForward size={14} fill="currentColor" />
+                        </button>
+                      </TransportPreviewTrigger>
+                    </div>
+                    <span className="miniplayer-time">{formatTime(currentTime)}</span>
+                    <div className="miniplayer-vol" ref={miniVolRef}>
+                      <button className="miniplayer-ctrl-btn" onClick={() => setMuted((m) => !m)} title={muted ? "Unmute" : "Mute"}>
+                        {muted || volume === 0 ? <VolumeX size={14} /> : volume < 0.5 ? <Volume1 size={14} /> : <Volume2 size={14} />}
+                      </button>
+                      <input
+                        type="range"
+                        className="miniplayer-vol-slider"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={muted ? 0 : volume}
+                        onChange={(e) => { setMuted(false); setVolume(Number(e.target.value)); }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )
+          ) : (
+            <>
+              <div className="ytp-top-gradient">
+                <span className="ytp-top-title">{title}</span>
+                {activeChapter && <span className="ytp-top-chapter">• {activeChapter.title}</span>}
+              </div>
+
+              {bezel && (
+                <div key={bezel.id} className={`ytp-bezel ${bezel.type === "back" ? "left" : bezel.type === "fwd" ? "right" : "center"}`}>
+                  {bezel.type === "play" && <Play size={34} fill="currentColor" />}
+                  {bezel.type === "pause" && <Pause size={34} fill="currentColor" />}
+                  {bezel.type === "back" && <div className="ytp-seek-badge"><RotateCcw size={26} /><span>-{seekStep}s</span></div>}
+                  {bezel.type === "fwd" && <div className="ytp-seek-badge"><RotateCw size={26} /><span>+{seekStep}s</span></div>}
+                </div>
+              )}
+
+              {snapFlashId && <div key={snapFlashId} className="ytp-snap-flash" />}
+
+              {holdSpeedActive && (
+                <div className="ytp-hold-speed-pill">
+                  <FastForward size={14} />
+                  <span>2x Speed</span>
+                </div>
+              )}
+
+              {statusOsd && (
+                <div key={statusOsd.id} className="ytp-status-osd">
+                  {statusOsd.text}
+                </div>
+              )}
+
+              {!isMiniplayer && introOutroSkipEnabled && !introDismissed && duration > Math.min(introSkipSeconds, outroSkipSeconds) + 25 && (() => {
+                const inIntroWindow = currentTime >= 0.5 && currentTime <= Math.max(180, introSkipSeconds + 90);
+                const outroThreshold = Math.max(75, outroSkipSeconds + 25);
+                const inOutroWindow = duration > 150 && currentTime >= duration - outroThreshold;
+                if (!inIntroWindow && !inOutroWindow) return null;
+                return (
+                  <div className="ytp-skip-overlay-pill" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="ytp-skip-overlay-action"
+                      onClick={() => (inOutroWindow && hasNext ? onNext() : skipIntroOutro())}
+                      title={
+                        inOutroWindow && hasNext
+                          ? `Play next: ${nextVideoTitle || "Next episode"}`
+                          : inOutroWindow
+                            ? `Skip Outro +${outroSkipSeconds}s (N)`
+                            : `Skip Intro +${introSkipSeconds}s (N)`
+                      }
+                    >
+                      {inOutroWindow && hasNext ? (
+                        <>
+                          <SkipForward size={14} fill="currentColor" />
+                          <span>Skip Outro • {nextEpisodeLabel ? `Next ${nextEpisodeLabel}` : "Next Episode"}</span>
+                        </>
+                      ) : inOutroWindow ? (
+                        <>
+                          <FastForward size={14} />
+                          <span>Skip Outro +{outroSkipSeconds}s</span>
+                        </>
+                      ) : (
+                        <>
+                          <FastForward size={14} />
+                          <span>Skip Intro +{introSkipSeconds}s</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="ytp-skip-overlay-dismiss"
+                      onClick={() => setIntroDismissed(true)}
+                      title="Hide overlay for this video"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {(secondarySubLines.length > 0 || primarySubLines.length > 0) && (() => {
+                const o = subtitleStyle.outlineSize;
+                const outlineShadow = o > 0
+                  ? [
                     `-${o}px -${o}px 0 #000`,
                     `${o}px -${o}px 0 #000`,
                     `-${o}px ${o}px 0 #000`,
@@ -2211,653 +2236,465 @@ export default function IgneelVideoPlayer({
                     `-${o}px 0 0 #000`,
                     `${o}px 0 0 #000`,
                   ].join(", ")
-                : "none";
-              const boxBg = `rgba(0, 0, 0, ${(Math.max(0, Math.min(100, subtitleStyle.bgOpacity)) / 100).toFixed(2)})`;
-              const baseFontSize = subtitleStyle.fontSize;
-              return (
-                <div className="ytp-sub-overlay" style={{ bottom: `${subtitleStyle.verticalPos}%` }}>
-                  {secondarySubLines.map((line, idx) => (
-                    <div
-                      key={`sec_${idx}`}
-                      className="ytp-sub-line secondary"
-                      style={{
-                        fontFamily: subtitleStyle.fontFamily,
-                        fontSize: `${Math.max(12, Math.round(baseFontSize * 0.85))}px`,
-                        color: "#fde047",
-                        textShadow: outlineShadow,
-                        backgroundColor: boxBg,
-                      }}
-                    >
-                      {line}
-                    </div>
-                  ))}
-                  {primarySubLines.map((line, idx) => (
-                    <div
-                      key={`pri_${idx}`}
-                      className="ytp-sub-line"
-                      style={{
-                        fontFamily: subtitleStyle.fontFamily,
-                        fontSize: `${baseFontSize}px`,
-                        color: subtitleStyle.textColor,
-                        textShadow: outlineShadow,
-                        backgroundColor: boxBg,
-                      }}
-                    >
-                      {line}
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-
-            <div className="ytp-chrome" onClick={(e) => e.stopPropagation()}>
-              <div
-                className={`ytp-progress-wrap ${isTimelineScrubbing ? "scrubbing" : ""}`}
-                ref={progressWrapRef}
-                draggable={false}
-                onDragStart={(e) => e.preventDefault()}
-                onPointerDown={handleProgressPointerDown}
-                onMouseMove={handleProgressHover}
-                onMouseLeave={() => {
-                  if (!videoScrubbingRef.current) setHoverTime(null);
-                }}
-              >
-                {hoverTime !== null && (
-                  <div className="ytp-hover-preview" style={{ left: `${hoverX}px` }}>
-                    {enableTimelineHoverPreview && (
-                      <div className="ytp-preview-frame">
-                        <canvas ref={previewCanvasRef} width={160} height={90} className={previewReady ? "visible" : "hidden"} />
-                        {!previewReady && (fallbackThumb ? <img src={fallbackThumb} alt="" className="ytp-preview-fallback" /> : <div className="ytp-preview-skeleton" />)}
-                      </div>
-                    )}
-                    {hoverChapter && <div className="ytp-hover-chapter">{hoverChapter.title}</div>}
-                    <div className="ytp-hover-timestamp">{formatTime(hoverTime)}</div>
-                  </div>
-                )}
-
-                {seekFlash && (
-                  <div key={`lbl_${seekFlash.id}`} className="ytp-timeline-seek-label" style={{ left: `${Math.max(6, Math.min(94, seekFlash.toPct))}%` }}>
-                    {seekFlash.delta > 0 ? `+${seekFlash.delta}s` : `${seekFlash.delta}s`}
-                  </div>
-                )}
-
-                <div className="ytp-progress-track">
-                  <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
-                  <div className="ytp-progress-played" style={{ width: `${progressPct}%` }} />
-                  {duration > 0 && abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a && (
-                    <div
-                      className="ytp-ab-range"
-                      style={{
-                        left: `${(abLoop.a / duration) * 100}%`,
-                        width: `${((abLoop.b - abLoop.a) / duration) * 100}%`,
-                      }}
-                    />
-                  )}
-                  {duration > 0 && abLoop.a !== null && (
-                    <div className="ytp-ab-marker" title={`Loop A: ${formatTime(abLoop.a)}`} style={{ left: `${(abLoop.a / duration) * 100}%` }} />
-                  )}
-                  {duration > 0 && abLoop.b !== null && (
-                    <div className="ytp-ab-marker b" title={`Loop B: ${formatTime(abLoop.b)}`} style={{ left: `${(abLoop.b / duration) * 100}%` }} />
-                  )}
-                  {duration > 0 && bookmarks.map((bm) => (
-                    <button
-                      key={bm.id}
-                      type="button"
-                      className="ytp-bookmark-dot"
-                      title={`${bm.label} (${formatTime(bm.time)})`}
-                      style={{ left: `${Math.min(100, (bm.time / duration) * 100)}%` }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        seekTo(bm.time);
-                      }}
-                    />
-                  ))}
-                  {seekFlash && (
-                    <div key={seekFlash.id} className="ytp-seek-flash" style={{ left: `${Math.min(seekFlash.fromPct, seekFlash.toPct)}%`, width: `${Math.max(1.5, Math.abs(seekFlash.toPct - seekFlash.fromPct))}%` }} />
-                  )}
-                  {duration > 0 && chapters.slice(1).map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`ytp-chapter-tick ${activeChapter?.id === c.id ? "active" : ""}`}
-                      style={{ left: `${(c.start / duration) * 100}%` }}
-                      title={`${c.title} (${formatTime(c.start)})`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        seekTo(c.start);
-                      }}
-                    />
-                  ))}
-                  <div className="ytp-progress-thumb" style={{ left: `${progressPct}%` }} />
-                </div>
-              </div>
-
-              <div className="ytp-controls-row">
-                <div className="ytp-pill-group">
-                  {hasPrev && <button className="ytp-btn" onClick={onPrev} title="Previous video"><SkipBack size={19} fill="#fff" /></button>}
-                  <button className="ytp-btn ytp-play-btn" onClick={togglePlay} title={playing ? "Pause (k)" : "Play (k)"}>
-                    {playing ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" />}
-                  </button>
-                  {hasNext && (
-                    <button
-                      className="ytp-btn"
-                      onClick={onNext}
-                      title={nextVideoTitle ? `Next${nextEpisodeLabel ? ` (${nextEpisodeLabel})` : ""}: ${nextVideoTitle}` : "Next video"}
-                    >
-                      <SkipForward size={19} fill="#fff" />
-                    </button>
-                  )}
-                  <button className="ytp-btn" onClick={() => seekBy(-seekStep)} title={`Back ${seekStep}s`}><RotateCcw size={17} /></button>
-                  <button className="ytp-btn" onClick={() => seekBy(seekStep)} title={`Forward ${seekStep}s`}><RotateCw size={17} /></button>
-                  {introOutroSkipEnabled && (
-                    <button
-                      type="button"
-                      className="ytp-skip-pill-btn"
-                      onClick={skipIntroOutro}
-                      title={`${isInOutroWindow ? `Skip Outro (+${activeSkipSec}s)` : `Skip Intro (+${activeSkipSec}s)`} • Shortcut: N`}
-                    >
-                      <FastForward size={13} />
-                      <span>+{activeSkipSec}s</span>
-                    </button>
-                  )}
-
-                  <div className="ytp-volume-group" ref={volumeGroupRef}>
-                    <button className="ytp-btn" onClick={() => setMuted((m) => !m)} title={muted ? "Unmute (m)" : "Mute (m)"}>
-                      {muted || volume === 0 ? <VolumeX size={20} /> : volume < 0.5 ? <Volume1 size={20} /> : <Volume2 size={20} />}
-                    </button>
-                    <div className="ytp-volume-slider-wrap">
-                      <input type="range" className="ytp-volume-slider" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setMuted(false); setVolume(Number(e.target.value)); }} />
-                    </div>
-                  </div>
-
-                  <div
-                    className="ytp-time-display clickable"
-                    onClick={() => onOpenTimestampJump?.()}
-                    title="Click or press Ctrl+T to jump to exact timestamp"
-                  >
-                    <span>{formatTime(currentTime)}</span>
-                    <span className="ytp-time-sep">/</span>
-                    <span className="ytp-time-dur">{formatTime(duration)}</span>
-                  </div>
-                  {!isMiniplayer && activeChapter && (
-                    <button
-                      type="button"
-                      className="ytp-time-chapter-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const sec = containerRef.current?.parentElement?.querySelector(".chapters-section");
-                        sec?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                      }}
-                      title={`Chapter: ${activeChapter.title} (Click to view all chapters)`}
-                    >
-                      <span>• {activeChapter.title}</span>
-                      <ChevronRight size={13} />
-                    </button>
-                  )}
-                </div>
-
-                <div className="ytp-right-cluster">
-                  <div className="ytp-pill-group ytp-precision-pill">
-                    <button
-                      type="button"
-                      className={`ytp-btn ${toolGlow === "snapshot" ? "ytp-snap-glow" : ""}`}
-                      onClick={() => captureSnapshot()}
-                      title={`One-Click Snapshot (${snapshotFormat.toUpperCase()} • S)`}
-                    >
-                      <Camera size={17} />
-                    </button>
-
-                    <div className="ytp-settings-anchor">
-                      <button
-                        type="button"
-                        className={`ytp-btn ${toolsOpen ? "active-icon" : ""} ${toolGlow === "precision" ? "ytp-precision-glow" : ""}`}
-                        onClick={() => {
-                          setToolsOpen((o) => {
-                            const next = !o;
-                            if (next) triggerToolGlow("precision");
-                            return next;
-                          });
-                          setBookmarksOpen(false);
-                          setSettingsOpen(false);
-                          setSubsOpen(false);
+                  : "none";
+                const boxBg = `rgba(0, 0, 0, ${(Math.max(0, Math.min(100, subtitleStyle.bgOpacity)) / 100).toFixed(2)})`;
+                const baseFontSize = subtitleStyle.fontSize;
+                return (
+                  <div className="ytp-sub-overlay" style={{ bottom: `${subtitleStyle.verticalPos}%` }}>
+                    {secondarySubLines.map((line, idx) => (
+                      <div
+                        key={`sec_${idx}`}
+                        className="ytp-sub-line secondary"
+                        style={{
+                          fontFamily: subtitleStyle.fontFamily,
+                          fontSize: `${Math.max(12, Math.round(baseFontSize * 0.85))}px`,
+                          color: "#fde047",
+                          textShadow: outlineShadow,
+                          backgroundColor: boxBg,
                         }}
-                        title="Precision Tools: Frame Step, Jump (Ctrl+T), Snapshot & Trim"
                       >
-                        <Scissors size={17} />
-                      </button>
-                      {toolsOpen && (
-                        <div className="ytp-settings-menu ytp-bookmarks-menu">
-                          <div className="ytp-menu-title-row"><span>Precision Video Tools</span></div>
-                          <div className="ytp-sync-control">
-                            <div className="ytp-inline-label"><span>Frame-by-Frame (, / .)</span><strong>{formatTime(currentTime)}</strong></div>
-                            <div className="ytp-geom-actions">
-                              <button type="button" className="ytp-ab-btn" onClick={() => stepFrame(-1)}>
-                                <StepBack size={13} /> -1 Frame
-                              </button>
-                              <button type="button" className="ytp-ab-btn" onClick={() => stepFrame(1)}>
-                                +1 Frame <StepForward size={13} />
-                              </button>
-                            </div>
-                          </div>
-                          <div className="ytp-menu-divider" />
-                          <div className="ytp-sync-control">
-                            <div className="ytp-inline-label"><span>Frame Snapshot (S)</span><strong>{snapshotFormat.toUpperCase()}</strong></div>
-                            <div className="ytp-geom-actions">
-                              <button type="button" className={`ytp-ab-btn ${snapshotFormat === "png" ? "set" : ""}`} onClick={() => { setSnapshotFormat("png"); captureSnapshot("png"); }}>
-                                Capture PNG
-                              </button>
-                              <button type="button" className={`ytp-ab-btn ${snapshotFormat === "jpg" ? "set" : ""}`} onClick={() => { setSnapshotFormat("jpg"); captureSnapshot("jpg"); }}>
-                                Capture JPG
-                              </button>
-                            </div>
-                          </div>
-                          <div className="ytp-menu-divider" />
-                          {onOpenTimestampJump && (
-                            <button className="ytp-menu-nav-row" onClick={() => { triggerToolGlow("precision"); setToolsOpen(false); onOpenTimestampJump(); }}>
-                              <span className="ytp-nav-left"><Clock size={15} /> Jump to Timestamp</span>
-                              <span className="ytp-nav-right">Ctrl+T<ChevronRight size={14} /></span>
-                            </button>
-                          )}
-                          {onOpenClipTrimmer && (
-                            <button className="ytp-menu-nav-row" onClick={() => { triggerToolGlow("precision"); setToolsOpen(false); onOpenClipTrimmer(currentTime, duration); }}>
-                              <span className="ytp-nav-left"><Scissors size={15} /> Trim Video Clip</span>
-                              <span className="ytp-nav-right"><ChevronRight size={14} /></span>
-                            </button>
-                          )}
-                          {(onToggleIntroOutroSkip || onChangeIntroSkipSeconds || onChangeOutroSkipSeconds) && (
-                            <>
-                              <div className="ytp-menu-divider" />
-                              <div className="ytp-sync-control">
-                                {onToggleIntroOutroSkip && (
-                                  <button
-                                    type="button"
-                                    className="ytp-menu-toggle compact"
-                                    onClick={() => onToggleIntroOutroSkip(!introOutroSkipEnabled)}
-                                  >
-                                    <span className="ytp-nav-left"><FastForward size={14} /> Intro / Outro Skip (N)</span>
-                                    <span className={`ytp-switch ${introOutroSkipEnabled ? "on" : ""}`} />
-                                  </button>
-                                )}
-                                {introOutroSkipEnabled && onChangeIntroSkipSeconds && (
-                                  <div className="ytp-skip-group">
-                                    <div className="ytp-inline-label">
-                                      <span>Intro Skip</span>
-                                      <input
-                                        type="number"
-                                        className="ytp-skip-num-input"
-                                        min={5}
-                                        max={300}
-                                        step={5}
-                                        value={introSkipSeconds}
-                                        onChange={(e) => onChangeIntroSkipSeconds(Math.max(5, Math.min(300, Number(e.target.value) || 85)))}
-                                      />
-                                    </div>
-                                    <div className="ytp-skip-presets">
-                                      {[60, 85, 90, 120].map((sec) => (
-                                        <button
-                                          key={`in_${sec}`}
-                                          type="button"
-                                          className={introSkipSeconds === sec ? "active" : ""}
-                                          onClick={() => onChangeIntroSkipSeconds(sec)}
-                                        >
-                                          +{sec}s
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                                {introOutroSkipEnabled && onChangeOutroSkipSeconds && (
-                                  <div className="ytp-skip-group">
-                                    <div className="ytp-inline-label">
-                                      <span>Outro Skip</span>
-                                      <input
-                                        type="number"
-                                        className="ytp-skip-num-input"
-                                        min={5}
-                                        max={300}
-                                        step={5}
-                                        value={outroSkipSeconds}
-                                        onChange={(e) => onChangeOutroSkipSeconds(Math.max(5, Math.min(300, Number(e.target.value) || 85)))}
-                                      />
-                                    </div>
-                                    <div className="ytp-skip-presets">
-                                      {[60, 85, 90, 120].map((sec) => (
-                                        <button
-                                          key={`out_${sec}`}
-                                          type="button"
-                                          className={outroSkipSeconds === sec ? "active" : ""}
-                                          onClick={() => onChangeOutroSkipSeconds(sec)}
-                                        >
-                                          +{sec}s
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            </>
-                          )}
+                        {line}
+                      </div>
+                    ))}
+                    {primarySubLines.map((line, idx) => (
+                      <div
+                        key={`pri_${idx}`}
+                        className="ytp-sub-line"
+                        style={{
+                          fontFamily: subtitleStyle.fontFamily,
+                          fontSize: `${baseFontSize}px`,
+                          color: subtitleStyle.textColor,
+                          textShadow: outlineShadow,
+                          backgroundColor: boxBg,
+                        }}
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              <div className="ytp-chrome" onClick={(e) => e.stopPropagation()}>
+                <div
+                  className={`ytp-progress-wrap ${isTimelineScrubbing ? "scrubbing" : ""}`}
+                  ref={progressWrapRef}
+                  draggable={false}
+                  onDragStart={(e) => e.preventDefault()}
+                  onPointerDown={handleProgressPointerDown}
+                  onMouseMove={handleProgressHover}
+                  onMouseLeave={() => {
+                    if (!videoScrubbingRef.current) setHoverTime(null);
+                  }}
+                >
+                  {hoverTime !== null && (
+                    <div className="ytp-hover-preview" style={{ left: `${hoverX}px` }}>
+                      {enableTimelineHoverPreview && (
+                        <div className="ytp-preview-frame">
+                          <canvas ref={previewCanvasRef} width={160} height={90} className={previewReady ? "visible" : "hidden"} />
+                          {!previewReady && (fallbackThumb ? <img src={fallbackThumb} alt="" className="ytp-preview-fallback" /> : <div className="ytp-preview-skeleton" />)}
                         </div>
                       )}
+                      {hoverChapter && <div className="ytp-hover-chapter">{hoverChapter.title}</div>}
+                      <div className="ytp-hover-timestamp">{formatTime(hoverTime)}</div>
                     </div>
-                  </div>
+                  )}
 
+                  {seekFlash && (
+                    <div key={`lbl_${seekFlash.id}`} className="ytp-timeline-seek-label" style={{ left: `${Math.max(6, Math.min(94, seekFlash.toPct))}%` }}>
+                      {seekFlash.delta > 0 ? `+${seekFlash.delta}s` : `${seekFlash.delta}s`}
+                    </div>
+                  )}
+
+                  <div className="ytp-progress-track">
+                    <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
+                    <div className="ytp-progress-played" style={{ width: `${progressPct}%` }} />
+                    {duration > 0 && abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a && (
+                      <div
+                        className="ytp-ab-range"
+                        style={{
+                          left: `${(abLoop.a / duration) * 100}%`,
+                          width: `${((abLoop.b - abLoop.a) / duration) * 100}%`,
+                        }}
+                      />
+                    )}
+                    {duration > 0 && abLoop.a !== null && (
+                      <div className="ytp-ab-marker" title={`Loop A: ${formatTime(abLoop.a)}`} style={{ left: `${(abLoop.a / duration) * 100}%` }} />
+                    )}
+                    {duration > 0 && abLoop.b !== null && (
+                      <div className="ytp-ab-marker b" title={`Loop B: ${formatTime(abLoop.b)}`} style={{ left: `${(abLoop.b / duration) * 100}%` }} />
+                    )}
+                    {duration > 0 && bookmarks.map((bm) => (
+                      <button
+                        key={bm.id}
+                        type="button"
+                        className="ytp-bookmark-dot"
+                        title={`${bm.label} (${formatTime(bm.time)})`}
+                        style={{ left: `${Math.min(100, (bm.time / duration) * 100)}%` }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          seekTo(bm.time);
+                        }}
+                      />
+                    ))}
+                    {seekFlash && (
+                      <div key={seekFlash.id} className="ytp-seek-flash" style={{ left: `${Math.min(seekFlash.fromPct, seekFlash.toPct)}%`, width: `${Math.max(1.5, Math.abs(seekFlash.toPct - seekFlash.fromPct))}%` }} />
+                    )}
+                    {duration > 0 && chapters.slice(1).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`ytp-chapter-tick ${activeChapter?.id === c.id ? "active" : ""}`}
+                        style={{ left: `${(c.start / duration) * 100}%` }}
+                        title={`${c.title} (${formatTime(c.start)})`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          seekTo(c.start);
+                        }}
+                      />
+                    ))}
+                    <div className="ytp-progress-thumb" style={{ left: `${progressPct}%` }} />
+                  </div>
+                </div>
+
+                <div className="ytp-controls-row">
                   <div className="ytp-pill-group">
-                    <button className="ytp-autoplay-btn" onClick={onToggleAutoPlay} title={autoPlayNext ? "Autoplay is ON" : "Autoplay is OFF"}>
-                      <span className={`ytp-autoplay-track ${autoPlayNext ? "on" : ""}`}>
-                        <span className="ytp-autoplay-knob">{autoPlayNext ? <Play size={9} fill="#000" /> : <Pause size={9} fill="#000" />}</span>
-                      </span>
-                    </button>
-
-                  <div className="ytp-settings-anchor">
-                    <button
-                      className={`ytp-btn ${abActive || bookmarks.length > 0 ? "active-icon" : ""}`}
-                      onClick={() => { setBookmarksOpen((o) => !o); setToolsOpen(false); setSettingsOpen(false); setSubsOpen(false); }}
-                      title="A-B Loop & Bookmarks"
-                    >
-                      <Bookmark size={18} />
-                    </button>
-                    {bookmarksOpen && (
-                      <div className="ytp-settings-menu ytp-bookmarks-menu">
-                        <div className="ytp-menu-title-row">
-                          <span>A-B Loop</span>
-                          {abActive && <span className="ytp-ab-badge">{formatTime(abLoop.a!)} → {formatTime(abLoop.b!)}</span>}
-                        </div>
-                        <div className="ytp-ab-controls">
-                          <button
-                            className={`ytp-ab-btn ${abLoop.a !== null ? "set" : ""}`}
-                            onClick={() => setAbLoop((prev) => ({ a: currentTime, b: prev.b !== null && prev.b > currentTime ? prev.b : null }))}
-                          >
-                            Set A {abLoop.a !== null ? `(${formatTime(abLoop.a)})` : ""}
-                          </button>
-                          <button
-                            className={`ytp-ab-btn ${abLoop.b !== null ? "set" : ""}`}
-                            onClick={() => setAbLoop((prev) => ({ a: prev.a ?? 0, b: currentTime }))}
-                          >
-                            Set B {abLoop.b !== null ? `(${formatTime(abLoop.b)})` : ""}
-                          </button>
-                          {(abLoop.a !== null || abLoop.b !== null) && (
-                            <button className="ytp-ab-btn clear" onClick={() => setAbLoop({ a: null, b: null })}>Clear</button>
-                          )}
-                        </div>
-                        <div className="ytp-menu-divider" />
-                        <div className="ytp-menu-title-row"><span>Bookmarks ({bookmarks.length})</span></div>
-                        {onAddBookmark && (
-                          <div className="ytp-bm-form">
-                            <input
-                              type="text"
-                              placeholder={`Bookmark at ${formatTime(currentTime)}`}
-                              value={bmLabel}
-                              onChange={(e) => setBmLabel(e.target.value)}
-                            />
-                            <input
-                              type="text"
-                              placeholder="Optional note..."
-                              value={bmNote}
-                              onChange={(e) => setBmNote(e.target.value)}
-                            />
-                            <button
-                              className="ytp-load-sub-btn"
-                              onClick={() => {
-                                const lbl = bmLabel.trim() || `Bookmark ${formatTime(currentTime)}`;
-                                onAddBookmark(currentTime, lbl, bmNote.trim());
-                                setBmLabel("");
-                                setBmNote("");
-                              }}
-                            >
-                              <Bookmark size={13} /><span>Save at {formatTime(currentTime)}</span>
-                            </button>
-                          </div>
-                        )}
-                        {bookmarks.length > 0 && (
-                          <div className="ytp-submenu-list">
-                            {bookmarks.map((bm) => (
-                              <div key={bm.id} className="ytp-bm-row">
-                                <button className="ytp-bm-jump" onClick={() => { seekTo(bm.time); setBookmarksOpen(false); }}>
-                                  <span className="ytp-bm-time">{formatTime(bm.time)}</span>
-                                  <span className="ytp-bm-text">
-                                    <strong>{bm.label}</strong>
-                                    {bm.note && <small>{bm.note}</small>}
-                                  </span>
-                                </button>
-                                {onDeleteBookmark && (
-                                  <button className="ytp-bm-del" title="Delete bookmark" onClick={() => onDeleteBookmark(bm.id)}>
-                                    <Trash2 size={13} />
-                                  </button>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="ytp-settings-anchor">
-                    <button className={`ytp-btn ${activeSubId ? "active-icon" : ""}`} onClick={() => { setSubsOpen((o) => !o); setSettingsOpen(false); setBookmarksOpen(false); setToolsOpen(false); }} title="Subtitles / CC">
-                      <Subtitles size={19} />
-                    </button>
-                    {subsOpen && (
-                      <div className="ytp-settings-menu">
-                        {subtitles.length > 0 && (
-                          <>
-                            <div className="ytp-menu-title-row"><span>Subtitles / CC</span></div>
-                            <button className={`ytp-option-row ${activeSubId === null ? "active" : ""}`} onClick={() => { onSelectSubtitle(null); setSubsOpen(false); }}>
-                              <span className="ytp-check-slot">{activeSubId === null && <Check size={14} />}</span><span>Off</span>
-                            </button>
-                            {subtitles.map((sub) => (
-                              <button key={sub.id} className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`} onClick={() => { onSelectSubtitle(sub); setSubsOpen(false); }}>
-                                <span className="ytp-check-slot">{activeSubId === sub.id && <Check size={14} />}</span>
-                                <span className="ytp-option-label">{sub.label}</span>
-                              </button>
-                            ))}
-                            <div className="ytp-menu-divider" />
-                          </>
-                        )}
-                        <button className="ytp-load-sub-btn" onClick={() => { setSubsOpen(false); onLoadExternalSubtitle(); }}>
-                          <FolderOpen size={14} /><span>Load subtitles (.srt / .vtt / .ass)</span>
+                    {hasPrev && (
+                      <TransportPreviewTrigger preview={prevVideoPreview} preferredSide="top">
+                        <button className="ytp-btn" onClick={onPrev} aria-label="Previous video">
+                          <SkipBack size={19} fill="currentColor" />
                         </button>
-                        {onSelectSecondarySubtitle && subtitles.length > 0 && (
-                          <>
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-inline-control">
-                              <div className="ytp-inline-label"><span>Secondary Track (Dual Subtitles)</span></div>
-                              <select
-                                className="ytp-inline-select"
-                                value={secondarySubId || ""}
-                                onChange={(e) => {
-                                  const found = subtitles.find((s) => s.id === e.target.value) || null;
-                                  onSelectSecondarySubtitle(found);
-                                }}
-                              >
-                                <option value="">Off (Single Subtitle)</option>
-                                {subtitles.map((sub) => (
-                                  <option key={sub.id} value={sub.id}>
-                                    {sub.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </>
-                        )}
-                        <div className="ytp-menu-divider" />
-                        <div className="ytp-sync-control">
-                          <div className="ytp-inline-label"><span>Subtitle Offset</span><strong>{subtitleOffsetMs > 0 ? `+${subtitleOffsetMs}` : subtitleOffsetMs} ms</strong></div>
-                          <div className="ytp-sync-btns">
-                            <button type="button" onClick={() => shiftSubtitleOffset(-100)}>-100ms</button>
-                            <button type="button" onClick={() => setSubtitleOffsetMs(0)}>0ms</button>
-                            <button type="button" onClick={() => shiftSubtitleOffset(100)}>+100ms</button>
-                          </div>
-                        </div>
-                        {onChangeSubtitleStyle && (
-                          <>
-                            <div className="ytp-menu-divider" />
-                            <button
-                              type="button"
-                              className="ytp-menu-nav-row"
-                              onClick={() => {
-                                setSubsOpen(false);
-                                setSettingsOpen(true);
-                                setSettingsView("sub_style");
-                              }}
-                            >
-                              <span className="ytp-nav-left"><Subtitles size={15} /> Customize Subtitle Style</span>
-                              <span className="ytp-nav-right"><ChevronRight size={15} /></span>
-                            </button>
-                          </>
-                        )}
+                      </TransportPreviewTrigger>
+                    )}
+                    <button className="ytp-btn ytp-play-btn" onClick={togglePlay} title={playing ? "Pause (k)" : "Play (k)"}>
+                      {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+                    </button>
+                    {hasNext && (
+                      <TransportPreviewTrigger preview={nextVideoPreview} preferredSide="top">
+                        <button
+                          className="ytp-btn"
+                          onClick={onNext}
+                          aria-label="Next video"
+                        >
+                          <SkipForward size={19} fill="currentColor" />
+                        </button>
+                      </TransportPreviewTrigger>
+                    )}
+                    <button className="ytp-btn" onClick={() => seekBy(-seekStep)} title={`Back ${seekStep}s`}><RotateCcw size={17} /></button>
+                    <button className="ytp-btn" onClick={() => seekBy(seekStep)} title={`Forward ${seekStep}s`}><RotateCw size={17} /></button>
+                    {introOutroSkipEnabled && (
+                      <button
+                        type="button"
+                        className="ytp-skip-pill-btn"
+                        onClick={skipIntroOutro}
+                        title={`${isInOutroWindow ? `Skip Outro (+${activeSkipSec}s)` : `Skip Intro (+${activeSkipSec}s)`} • Shortcut: N`}
+                      >
+                        <FastForward size={13} />
+                        <span>+{activeSkipSec}s</span>
+                      </button>
+                    )}
+
+                    <div className="ytp-volume-group" ref={volumeGroupRef}>
+                      <button className="ytp-btn" onClick={() => setMuted((m) => !m)} title={muted ? "Unmute (m)" : "Mute (m)"}>
+                        {muted || volume === 0 ? <VolumeX size={20} /> : volume < 0.5 ? <Volume1 size={20} /> : <Volume2 size={20} />}
+                      </button>
+                      <div className="ytp-volume-slider-wrap">
+                        <input type="range" className="ytp-volume-slider" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setMuted(false); setVolume(Number(e.target.value)); }} />
                       </div>
+                    </div>
+
+                    <div
+                      className="ytp-time-display clickable"
+                      onClick={() => onOpenTimestampJump?.()}
+                      title="Click or press Ctrl+T to jump to exact timestamp"
+                    >
+                      <span>{formatTime(currentTime)}</span>
+                      <span className="ytp-time-sep">/</span>
+                      <span className="ytp-time-dur">{formatTime(duration)}</span>
+                    </div>
+                    {!isMiniplayer && activeChapter && (
+                      <button
+                        type="button"
+                        className="ytp-time-chapter-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const sec = containerRef.current?.parentElement?.querySelector(".chapters-section");
+                          sec?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                        title={`Chapter: ${activeChapter.title} (Click to view all chapters)`}
+                      >
+                        <span>• {activeChapter.title}</span>
+                        <ChevronRight size={13} />
+                      </button>
                     )}
                   </div>
 
-                  <div className="ytp-settings-anchor">
-                    <button className={`ytp-btn ytp-gear ${settingsOpen ? "open" : ""}`} onClick={() => { setSettingsOpen((o) => !o); setSettingsView("main"); setSubsOpen(false); setBookmarksOpen(false); setToolsOpen(false); }} title="Settings">
-                      <Settings size={19} />
-                    </button>
-                    {settingsOpen && (
-                      <div className="ytp-settings-menu">
-                        {settingsView === "main" && (
-                          <>
-                            <button className="ytp-menu-nav-row" onClick={() => setSettingsView("speed")}>
-                              <span className="ytp-nav-left"><Gauge size={16} /> Playback speed</span>
-                              <span className="ytp-nav-right">{playbackRate === 1 ? "Normal" : `${playbackRate}x`}<ChevronRight size={15} /></span>
-                            </button>
-                            <button className="ytp-menu-nav-row" onClick={() => setSettingsView("audio")}>
-                              <span className="ytp-nav-left"><AudioLines size={16} /> Audio track</span>
-                              <span className="ytp-nav-right"><span className="ytp-nav-value">{currentAudioLabel}</span><ChevronRight size={15} /></span>
-                            </button>
-                            <button className="ytp-menu-nav-row" onClick={() => setSettingsView("subs")}>
-                              <span className="ytp-nav-left"><Subtitles size={16} /> Subtitles/CC</span>
-                              <span className="ytp-nav-right"><span className="ytp-nav-value">{currentSubLabel}</span><ChevronRight size={15} /></span>
-                            </button>
-                            <button className="ytp-menu-nav-row" onClick={() => setSettingsView("geometry")}>
-                              <span className="ytp-nav-left"><Crop size={16} /> Aspect, zoom &amp; rotate</span>
-                              <span className="ytp-nav-right">
-                                <span className="ytp-nav-value">
-                                  {aspectPreset.toUpperCase()}
-                                  {zoomLevel > 1 ? ` • ${zoomLevel.toFixed(1)}x` : ""}
-                                  {rotationDeg > 0 ? ` • ${rotationDeg}°` : ""}
-                                </span>
-                                <ChevronRight size={15} />
-                              </span>
-                            </button>
-                            {videoEnhance && onChangeVideoEnhance && (
-                              <button className="ytp-menu-nav-row" onClick={() => setSettingsView("enhance")}>
-                                <span className="ytp-nav-left"><Sparkles size={16} /> Video enhancement</span>
-                                <span className="ytp-nav-right">
-                                  <span className="ytp-nav-value">
-                                    {studioOpen || isVideoStudioModified(activeStudioProfile)
-                                      ? "Studio"
-                                      : videoEnhance.mode === "off"
-                                      ? "Off"
-                                      : videoEnhance.mode === "auto"
-                                      ? "Auto"
-                                      : "Custom"}
-                                  </span>
-                                  <ChevronRight size={15} />
-                                </span>
-                              </button>
-                            )}
-                            <div className="ytp-menu-divider" />
-                            <button className="ytp-menu-toggle" onClick={() => setLoop((l) => !l)}>
-                              <span className="ytp-nav-left"><Repeat size={16} /> Loop video</span>
-                              <span className={`ytp-switch ${loop ? "on" : ""}`} />
-                            </button>
-                            {onOpenMediaInfo && (
-                              <button className="ytp-menu-nav-row" onClick={() => { setSettingsOpen(false); onOpenMediaInfo(); }}>
-                                <span className="ytp-nav-left"><Info size={16} /> Media & Codec Info</span>
-                                <span className="ytp-nav-right"><ChevronRight size={15} /></span>
-                              </button>
-                            )}
-                          </>
-                        )}
-                        {settingsView === "speed" && (
-                          <>
-                            <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Playback speed</button>
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-submenu-list">
-                              {speeds.map((s) => (
-                                <button key={s} className={`ytp-option-row ${playbackRate === s ? "active" : ""}`} onClick={() => { setPlaybackRate(s); setSettingsOpen(false); }}>
-                                  <span className="ytp-check-slot">{playbackRate === s && <Check size={14} />}</span>
-                                  <span>{s === 1 ? "Normal" : `${s}`}</span>
+                  <div className="ytp-right-cluster">
+                    <div className="ytp-pill-group ytp-precision-pill">
+                      <button
+                        type="button"
+                        className={`ytp-btn ${toolGlow === "snapshot" ? "ytp-snap-glow" : ""}`}
+                        onClick={() => captureSnapshot()}
+                        title={`One-Click Snapshot (${snapshotFormat.toUpperCase()} • S)`}
+                      >
+                        <Camera size={17} />
+                      </button>
+
+                      <div className="ytp-settings-anchor">
+                        <button
+                          type="button"
+                          className={`ytp-btn ${toolsOpen ? "active-icon" : ""} ${toolGlow === "precision" ? "ytp-precision-glow" : ""}`}
+                          onClick={() => {
+                            setToolsOpen((o) => {
+                              const next = !o;
+                              if (next) triggerToolGlow("precision");
+                              return next;
+                            });
+                            setBookmarksOpen(false);
+                            setSettingsOpen(false);
+                            setSubsOpen(false);
+                          }}
+                          title="Precision Tools: Frame Step, Jump (Ctrl+T), Snapshot & Trim"
+                        >
+                          <Scissors size={17} />
+                        </button>
+                        {toolsOpen && (
+                          <div className="ytp-settings-menu ytp-bookmarks-menu">
+                            <div className="ytp-menu-title-row"><span>Precision Video Tools</span></div>
+                            <div className="ytp-sync-control">
+                              <div className="ytp-inline-label"><span>Frame-by-Frame (, / .)</span><strong>{formatTime(currentTime)}</strong></div>
+                              <div className="ytp-geom-actions">
+                                <button type="button" className="ytp-ab-btn" onClick={() => stepFrame(-1)}>
+                                  <StepBack size={13} /> -1 Frame
                                 </button>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                        {settingsView === "audio" && (
-                          <>
-                            <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Audio & Output</button>
-                            <div className="ytp-menu-divider" />
-                            {onChangeVideoBoost && (
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Preamp Volume Boost</span><strong>{videoBoost}%</strong></div>
-                                <input type="range" min={100} max={200} step={5} value={videoBoost} onChange={(e) => onChangeVideoBoost(Number(e.target.value))} />
+                                <button type="button" className="ytp-ab-btn" onClick={() => stepFrame(1)}>
+                                  +1 Frame <StepForward size={13} />
+                                </button>
                               </div>
+                            </div>
+                            <div className="ytp-menu-divider" />
+                            <div className="ytp-sync-control">
+                              <div className="ytp-inline-label"><span>Frame Snapshot (S)</span><strong>{snapshotFormat.toUpperCase()}</strong></div>
+                              <div className="ytp-geom-actions">
+                                <button type="button" className={`ytp-ab-btn ${snapshotFormat === "png" ? "set" : ""}`} onClick={() => { setSnapshotFormat("png"); captureSnapshot("png"); }}>
+                                  Capture PNG
+                                </button>
+                                <button type="button" className={`ytp-ab-btn ${snapshotFormat === "jpg" ? "set" : ""}`} onClick={() => { setSnapshotFormat("jpg"); captureSnapshot("jpg"); }}>
+                                  Capture JPG
+                                </button>
+                              </div>
+                            </div>
+                            <div className="ytp-menu-divider" />
+                            {onOpenTimestampJump && (
+                              <button className="ytp-menu-nav-row" onClick={() => { triggerToolGlow("precision"); setToolsOpen(false); onOpenTimestampJump(); }}>
+                                <span className="ytp-nav-left"><Clock size={15} /> Jump to Timestamp</span>
+                                <span className="ytp-nav-right">Ctrl+T<ChevronRight size={14} /></span>
+                              </button>
                             )}
-                            {onChangeAudioDelayMs && (
-                              <div className="ytp-sync-control">
-                                <div className="ytp-inline-label"><span>Audio Delay ([ / ])</span><strong>{audioDelayMs > 0 ? `+${audioDelayMs}` : audioDelayMs} ms</strong></div>
-                                <div className="ytp-sync-btns">
-                                  <button type="button" onClick={() => shiftAudioDelay(-100)}>-100ms</button>
-                                  <button type="button" onClick={() => onChangeAudioDelayMs(0)}>0ms</button>
-                                  <button type="button" onClick={() => shiftAudioDelay(100)}>+100ms</button>
+                            {onOpenClipTrimmer && (
+                              <button className="ytp-menu-nav-row" onClick={() => { triggerToolGlow("precision"); setToolsOpen(false); onOpenClipTrimmer(currentTime, duration); }}>
+                                <span className="ytp-nav-left"><Scissors size={15} /> Trim Video Clip</span>
+                                <span className="ytp-nav-right"><ChevronRight size={14} /></span>
+                              </button>
+                            )}
+                            {(onToggleIntroOutroSkip || onChangeIntroSkipSeconds || onChangeOutroSkipSeconds) && (
+                              <>
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-sync-control">
+                                  {onToggleIntroOutroSkip && (
+                                    <button
+                                      type="button"
+                                      className="ytp-menu-toggle compact"
+                                      onClick={() => onToggleIntroOutroSkip(!introOutroSkipEnabled)}
+                                    >
+                                      <span className="ytp-nav-left"><FastForward size={14} /> Intro / Outro Skip (N)</span>
+                                      <span className={`ytp-switch ${introOutroSkipEnabled ? "on" : ""}`} />
+                                    </button>
+                                  )}
+                                  {introOutroSkipEnabled && onChangeIntroSkipSeconds && (
+                                    <div className="ytp-skip-group">
+                                      <div className="ytp-inline-label">
+                                        <span>Intro Skip</span>
+                                        <input
+                                          type="number"
+                                          className="ytp-skip-num-input"
+                                          min={5}
+                                          max={300}
+                                          step={5}
+                                          value={introSkipSeconds}
+                                          onChange={(e) => onChangeIntroSkipSeconds(Math.max(5, Math.min(300, Number(e.target.value) || 85)))}
+                                        />
+                                      </div>
+                                      <div className="ytp-skip-presets">
+                                        {[60, 85, 90, 120].map((sec) => (
+                                          <button
+                                            key={`in_${sec}`}
+                                            type="button"
+                                            className={introSkipSeconds === sec ? "active" : ""}
+                                            onClick={() => onChangeIntroSkipSeconds(sec)}
+                                          >
+                                            +{sec}s
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                  {introOutroSkipEnabled && onChangeOutroSkipSeconds && (
+                                    <div className="ytp-skip-group">
+                                      <div className="ytp-inline-label">
+                                        <span>Outro Skip</span>
+                                        <input
+                                          type="number"
+                                          className="ytp-skip-num-input"
+                                          min={5}
+                                          max={300}
+                                          step={5}
+                                          value={outroSkipSeconds}
+                                          onChange={(e) => onChangeOutroSkipSeconds(Math.max(5, Math.min(300, Number(e.target.value) || 85)))}
+                                        />
+                                      </div>
+                                      <div className="ytp-skip-presets">
+                                        {[60, 85, 90, 120].map((sec) => (
+                                          <button
+                                            key={`out_${sec}`}
+                                            type="button"
+                                            className={outroSkipSeconds === sec ? "active" : ""}
+                                            onClick={() => onChangeOutroSkipSeconds(sec)}
+                                          >
+                                            +{sec}s
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
+                              </>
                             )}
-                            {audioOutputs.length > 0 && onSelectAudioOutput && (
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Output Device</span></div>
-                                <select className="ytp-inline-select" value={selectedSinkId} onChange={(e) => onSelectAudioOutput(e.target.value)}>
-                                  {audioOutputs.map((dev) => (
-                                    <option key={dev.deviceId} value={dev.deviceId}>{dev.label}</option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-submenu-list">
-                              {audioTracks.length === 0 ? <div className="ytp-empty-menu">Default Audio</div> : audioTracks.map((track) => (
-                                <button key={track.stream_index} className={`ytp-option-row ${selectedAudioIndex === track.index ? "active" : ""}`} onClick={() => {
-                                  if (videoRef.current) resumeTimeRef.current = videoRef.current.currentTime;
-                                  onSelectAudioTrack(track.index);
-                                  setSettingsOpen(false);
-                                }}>
-                                  <span className="ytp-check-slot">{selectedAudioIndex === track.index && <Check size={14} />}</span>
-                                  <span className="ytp-option-label">{track.title} ({track.language})</span>
-                                </button>
-                              ))}
-                            </div>
-                          </>
+                          </div>
                         )}
-                        {settingsView === "subs" && (
-                          <>
-                            <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Subtitles/CC</button>
+                      </div>
+                    </div>
+
+                    <div className="ytp-pill-group">
+                      <button className="ytp-autoplay-btn" onClick={onToggleAutoPlay} title={autoPlayNext ? "Autoplay is ON" : "Autoplay is OFF"}>
+                        <span className={`ytp-autoplay-track ${autoPlayNext ? "on" : ""}`}>
+                          <span className="ytp-autoplay-knob">{autoPlayNext ? <Play size={9} fill="#000" /> : <Pause size={9} fill="#000" />}</span>
+                        </span>
+                      </button>
+
+                      <div className="ytp-settings-anchor">
+                        <button
+                          className={`ytp-btn ${abActive || bookmarks.length > 0 ? "active-icon" : ""}`}
+                          onClick={() => { setBookmarksOpen((o) => !o); setToolsOpen(false); setSettingsOpen(false); setSubsOpen(false); }}
+                          title="A-B Loop & Bookmarks"
+                        >
+                          <Bookmark size={18} />
+                        </button>
+                        {bookmarksOpen && (
+                          <div className="ytp-settings-menu ytp-bookmarks-menu">
+                            <div className="ytp-menu-title-row">
+                              <span>A-B Loop</span>
+                              {abActive && <span className="ytp-ab-badge">{formatTime(abLoop.a!)} → {formatTime(abLoop.b!)}</span>}
+                            </div>
+                            <div className="ytp-ab-controls">
+                              <button
+                                className={`ytp-ab-btn ${abLoop.a !== null ? "set" : ""}`}
+                                onClick={() => setAbLoop((prev) => ({ a: currentTime, b: prev.b !== null && prev.b > currentTime ? prev.b : null }))}
+                              >
+                                Set A {abLoop.a !== null ? `(${formatTime(abLoop.a)})` : ""}
+                              </button>
+                              <button
+                                className={`ytp-ab-btn ${abLoop.b !== null ? "set" : ""}`}
+                                onClick={() => setAbLoop((prev) => ({ a: prev.a ?? 0, b: currentTime }))}
+                              >
+                                Set B {abLoop.b !== null ? `(${formatTime(abLoop.b)})` : ""}
+                              </button>
+                              {(abLoop.a !== null || abLoop.b !== null) && (
+                                <button className="ytp-ab-btn clear" onClick={() => setAbLoop({ a: null, b: null })}>Clear</button>
+                              )}
+                            </div>
                             <div className="ytp-menu-divider" />
+                            <div className="ytp-menu-title-row"><span>Bookmarks ({bookmarks.length})</span></div>
+                            {onAddBookmark && (
+                              <div className="ytp-bm-form">
+                                <input
+                                  type="text"
+                                  placeholder={`Bookmark at ${formatTime(currentTime)}`}
+                                  value={bmLabel}
+                                  onChange={(e) => setBmLabel(e.target.value)}
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Optional note..."
+                                  value={bmNote}
+                                  onChange={(e) => setBmNote(e.target.value)}
+                                />
+                                <button
+                                  className="ytp-load-sub-btn"
+                                  onClick={() => {
+                                    const lbl = bmLabel.trim() || `Bookmark ${formatTime(currentTime)}`;
+                                    onAddBookmark(currentTime, lbl, bmNote.trim());
+                                    setBmLabel("");
+                                    setBmNote("");
+                                  }}
+                                >
+                                  <Bookmark size={13} /><span>Save at {formatTime(currentTime)}</span>
+                                </button>
+                              </div>
+                            )}
+                            {bookmarks.length > 0 && (
+                              <div className="ytp-submenu-list">
+                                {bookmarks.map((bm) => (
+                                  <div key={bm.id} className="ytp-bm-row">
+                                    <button className="ytp-bm-jump" onClick={() => { seekTo(bm.time); setBookmarksOpen(false); }}>
+                                      <span className="ytp-bm-time">{formatTime(bm.time)}</span>
+                                      <span className="ytp-bm-text">
+                                        <strong>{bm.label}</strong>
+                                        {bm.note && <small>{bm.note}</small>}
+                                      </span>
+                                    </button>
+                                    {onDeleteBookmark && (
+                                      <button className="ytp-bm-del" title="Delete bookmark" onClick={() => onDeleteBookmark(bm.id)}>
+                                        <Trash2 size={13} />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="ytp-settings-anchor">
+                        <button className={`ytp-btn ${activeSubId ? "active-icon" : ""}`} onClick={() => { setSubsOpen((o) => !o); setSettingsOpen(false); setBookmarksOpen(false); setToolsOpen(false); }} title="Subtitles / CC">
+                          <Subtitles size={19} />
+                        </button>
+                        {subsOpen && (
+                          <div className="ytp-settings-menu">
                             {subtitles.length > 0 && (
                               <>
-                                <div className="ytp-submenu-list">
-                                  <button className={`ytp-option-row ${activeSubId === null ? "active" : ""}`} onClick={() => { onSelectSubtitle(null); setSettingsOpen(false); }}>
-                                    <span className="ytp-check-slot">{activeSubId === null && <Check size={14} />}</span><span>Off</span>
+                                <div className="ytp-menu-title-row"><span>Subtitles / CC</span></div>
+                                <button className={`ytp-option-row ${activeSubId === null ? "active" : ""}`} onClick={() => { onSelectSubtitle(null); setSubsOpen(false); }}>
+                                  <span className="ytp-check-slot">{activeSubId === null && <Check size={14} />}</span><span>Off</span>
+                                </button>
+                                {subtitles.map((sub) => (
+                                  <button key={sub.id} className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`} onClick={() => { onSelectSubtitle(sub); setSubsOpen(false); }}>
+                                    <span className="ytp-check-slot">{activeSubId === sub.id && <Check size={14} />}</span>
+                                    <span className="ytp-option-label">{sub.label}</span>
                                   </button>
-                                  {subtitles.map((sub) => (
-                                    <button key={sub.id} className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`} onClick={() => { onSelectSubtitle(sub); setSettingsOpen(false); }}>
-                                      <span className="ytp-check-slot">{activeSubId === sub.id && <Check size={14} />}</span>
-                                      <span className="ytp-option-label">{sub.label}</span>
-                                    </button>
-                                  ))}
-                                </div>
+                                ))}
                                 <div className="ytp-menu-divider" />
                               </>
                             )}
-                            <button className="ytp-load-sub-btn" onClick={() => { setSettingsOpen(false); onLoadExternalSubtitle(); }}>
+                            <button className="ytp-load-sub-btn" onClick={() => { setSubsOpen(false); onLoadExternalSubtitle(); }}>
                               <FolderOpen size={14} /><span>Load subtitles (.srt / .vtt / .ass)</span>
                             </button>
                             {onSelectSecondarySubtitle && subtitles.length > 0 && (
                               <>
                                 <div className="ytp-menu-divider" />
                                 <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Secondary Track (Dual)</span></div>
+                                  <div className="ytp-inline-label"><span>Secondary Track (Dual Subtitles)</span></div>
                                   <select
                                     className="ytp-inline-select"
                                     value={secondarySubId || ""}
@@ -2866,7 +2703,7 @@ export default function IgneelVideoPlayer({
                                       onSelectSecondarySubtitle(found);
                                     }}
                                   >
-                                    <option value="">Off</option>
+                                    <option value="">Off (Single Subtitle)</option>
                                     {subtitles.map((sub) => (
                                       <option key={sub.id} value={sub.id}>
                                         {sub.label}
@@ -2876,259 +2713,455 @@ export default function IgneelVideoPlayer({
                                 </div>
                               </>
                             )}
-                            {onChangeSubtitleStyle && (
-                              <>
-                                <div className="ytp-menu-divider" />
-                                <button className="ytp-menu-nav-row" onClick={() => setSettingsView("sub_style")}>
-                                  <span className="ytp-nav-left"><Sparkles size={15} /> Subtitle style</span>
-                                  <span className="ytp-nav-right">{subtitleStyle.fontSize}px<ChevronRight size={15} /></span>
-                                </button>
-                              </>
-                            )}
                             <div className="ytp-menu-divider" />
                             <div className="ytp-sync-control">
-                              <div className="ytp-inline-label"><span>Subtitle Offset (G / H)</span><strong>{subtitleOffsetMs > 0 ? `+${subtitleOffsetMs}` : subtitleOffsetMs} ms</strong></div>
+                              <div className="ytp-inline-label"><span>Subtitle Offset</span><strong>{subtitleOffsetMs > 0 ? `+${subtitleOffsetMs}` : subtitleOffsetMs} ms</strong></div>
                               <div className="ytp-sync-btns">
                                 <button type="button" onClick={() => shiftSubtitleOffset(-100)}>-100ms</button>
                                 <button type="button" onClick={() => setSubtitleOffsetMs(0)}>0ms</button>
                                 <button type="button" onClick={() => shiftSubtitleOffset(100)}>+100ms</button>
                               </div>
                             </div>
-                          </>
-                        )}
-                        {settingsView === "sub_style" && onChangeSubtitleStyle && (
-                          <>
-                            <div className="ytp-enhance-header">
-                              <button className="ytp-submenu-back" onClick={() => setSettingsView("subs")}><ChevronLeft size={16} /> Subtitle style</button>
-                              {onResetSubtitleStyle && (
-                                <button type="button" className="ytp-enhance-reset" onClick={onResetSubtitleStyle}>Reset</button>
-                              )}
-                            </div>
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-submenu-list ytp-enhance-sliders">
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Font Family</span></div>
-                                <select
-                                  className="ytp-inline-select"
-                                  value={subtitleStyle.fontFamily}
-                                  onChange={(e) => onChangeSubtitleStyle({ fontFamily: e.target.value })}
+                            {onChangeSubtitleStyle && (
+                              <>
+                                <div className="ytp-menu-divider" />
+                                <button
+                                  type="button"
+                                  className="ytp-menu-nav-row"
+                                  onClick={() => {
+                                    setSubsOpen(false);
+                                    setSettingsOpen(true);
+                                    setSettingsView("sub_style");
+                                  }}
                                 >
-                                  <option value={'"Segoe UI", Arial, sans-serif'}>Segoe UI (Default)</option>
-                                  <option value="Arial, Helvetica, sans-serif">Arial</option>
-                                  <option value="Georgia, serif">Georgia Serif</option>
-                                  <option value={'"Trebuchet MS", sans-serif'}>Trebuchet MS</option>
-                                  <option value="Consolas, monospace">Consolas Mono</option>
-                                </select>
-                              </div>
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Font Size</span><strong>{subtitleStyle.fontSize}px</strong></div>
-                                <input type="range" min={14} max={44} step={1} value={subtitleStyle.fontSize} onChange={(e) => onChangeSubtitleStyle({ fontSize: Number(e.target.value) })} />
-                              </div>
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Text Color</span><strong>{subtitleStyle.textColor.toUpperCase()}</strong></div>
-                                <div className="ytp-color-row">
-                                  {["#ffffff", "#fde047", "#4ade80", "#38bdf8", "#f472b6"].map((hex) => (
-                                    <button
-                                      type="button"
-                                      key={hex}
-                                      className={`ytp-color-dot ${subtitleStyle.textColor.toLowerCase() === hex ? "active" : ""}`}
-                                      style={{ backgroundColor: hex }}
-                                      onClick={() => onChangeSubtitleStyle({ textColor: hex })}
-                                    />
-                                  ))}
-                                  <input
-                                    type="color"
-                                    className="ytp-color-picker"
-                                    value={subtitleStyle.textColor}
-                                    onChange={(e) => onChangeSubtitleStyle({ textColor: e.target.value })}
-                                  />
-                                </div>
-                              </div>
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Outline</span><strong>{subtitleStyle.outlineSize}px</strong></div>
-                                <input type="range" min={0} max={4} step={0.5} value={subtitleStyle.outlineSize} onChange={(e) => onChangeSubtitleStyle({ outlineSize: Number(e.target.value) })} />
-                              </div>
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Background Opacity</span><strong>{subtitleStyle.bgOpacity}%</strong></div>
-                                <input type="range" min={0} max={100} step={5} value={subtitleStyle.bgOpacity} onChange={(e) => onChangeSubtitleStyle({ bgOpacity: Number(e.target.value) })} />
-                              </div>
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Vertical Position</span><strong>{subtitleStyle.verticalPos}%</strong></div>
-                                <input type="range" min={4} max={85} step={1} value={subtitleStyle.verticalPos} onChange={(e) => onChangeSubtitleStyle({ verticalPos: Number(e.target.value) })} />
-                              </div>
-                            </div>
-                          </>
+                                  <span className="ytp-nav-left"><Subtitles size={15} /> Customize Subtitle Style</span>
+                                  <span className="ytp-nav-right"><ChevronRight size={15} /></span>
+                                </button>
+                              </>
+                            )}
+                          </div>
                         )}
-                        {settingsView === "geometry" && (
-                          <>
-                            <div className="ytp-enhance-header">
-                              <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Geometry</button>
-                              {(aspectPreset !== "auto" || zoomLevel !== 1 || rotationDeg !== 0 || flipHorizontal || panOffset.x !== 0 || panOffset.y !== 0) && (
-                                <button type="button" className="ytp-enhance-reset" onClick={resetGeometry}>Reset</button>
-                              )}
-                            </div>
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-submenu-list ytp-enhance-sliders">
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Aspect Ratio</span><strong>{aspectPreset.toUpperCase()}</strong></div>
-                                <div className="ytp-geom-chips">
-                                  {([
-                                    { id: "auto", label: "Auto" },
-                                    { id: "16:9", label: "16:9" },
-                                    { id: "21:9", label: "21:9" },
-                                    { id: "2.39:1", label: "2.39:1" },
-                                    { id: "fit", label: "Fit" },
-                                    { id: "fill", label: "Fill" },
-                                  ] as const).map((item) => (
-                                    <button
-                                      type="button"
-                                      key={item.id}
-                                      className={aspectPreset === item.id ? "active" : ""}
-                                      onClick={() => setAspectPreset(item.id)}
-                                    >
-                                      {item.label}
+                      </div>
+
+                      <div className="ytp-settings-anchor">
+                        <button className={`ytp-btn ytp-gear ${settingsOpen ? "open" : ""}`} onClick={() => { setSettingsOpen((o) => !o); setSettingsView("main"); setSubsOpen(false); setBookmarksOpen(false); setToolsOpen(false); }} title="Settings">
+                          <Settings size={19} />
+                        </button>
+                        {settingsOpen && (
+                          <div className="ytp-settings-menu">
+                            {settingsView === "main" && (
+                              <>
+                                <button className="ytp-menu-nav-row" onClick={() => setSettingsView("speed")}>
+                                  <span className="ytp-nav-left"><Gauge size={16} /> Playback speed</span>
+                                  <span className="ytp-nav-right">{playbackRate === 1 ? "Normal" : `${playbackRate}x`}<ChevronRight size={15} /></span>
+                                </button>
+                                <button className="ytp-menu-nav-row" onClick={() => setSettingsView("audio")}>
+                                  <span className="ytp-nav-left"><AudioLines size={16} /> Audio track</span>
+                                  <span className="ytp-nav-right"><span className="ytp-nav-value">{currentAudioLabel}</span><ChevronRight size={15} /></span>
+                                </button>
+                                <button className="ytp-menu-nav-row" onClick={() => setSettingsView("subs")}>
+                                  <span className="ytp-nav-left"><Subtitles size={16} /> Subtitles/CC</span>
+                                  <span className="ytp-nav-right"><span className="ytp-nav-value">{currentSubLabel}</span><ChevronRight size={15} /></span>
+                                </button>
+                                <button className="ytp-menu-nav-row" onClick={() => setSettingsView("geometry")}>
+                                  <span className="ytp-nav-left"><Crop size={16} /> Aspect, zoom &amp; rotate</span>
+                                  <span className="ytp-nav-right">
+                                    <span className="ytp-nav-value">
+                                      {aspectPreset.toUpperCase()}
+                                      {zoomLevel > 1 ? ` • ${zoomLevel.toFixed(1)}x` : ""}
+                                      {rotationDeg > 0 ? ` • ${rotationDeg}°` : ""}
+                                    </span>
+                                    <ChevronRight size={15} />
+                                  </span>
+                                </button>
+                                {videoEnhance && onChangeVideoEnhance && (
+                                  <button className="ytp-menu-nav-row" onClick={() => setSettingsView("enhance")}>
+                                    <span className="ytp-nav-left"><Sparkles size={16} /> Video enhancement</span>
+                                    <span className="ytp-nav-right">
+                                      <span className="ytp-nav-value">
+                                        {studioOpen || isVideoStudioModified(activeStudioProfile)
+                                          ? "Studio"
+                                          : videoEnhance.mode === "off"
+                                            ? "Off"
+                                            : videoEnhance.mode === "auto"
+                                              ? "Auto"
+                                              : "Custom"}
+                                      </span>
+                                      <ChevronRight size={15} />
+                                    </span>
+                                  </button>
+                                )}
+                                <div className="ytp-menu-divider" />
+                                <button className="ytp-menu-toggle" onClick={() => setLoop((l) => !l)}>
+                                  <span className="ytp-nav-left"><Repeat size={16} /> Loop video</span>
+                                  <span className={`ytp-switch ${loop ? "on" : ""}`} />
+                                </button>
+                                {onOpenMediaInfo && (
+                                  <button className="ytp-menu-nav-row" onClick={() => { setSettingsOpen(false); onOpenMediaInfo(); }}>
+                                    <span className="ytp-nav-left"><Info size={16} /> Media & Codec Info</span>
+                                    <span className="ytp-nav-right"><ChevronRight size={15} /></span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {settingsView === "speed" && (
+                              <>
+                                <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Playback speed</button>
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-submenu-list">
+                                  {speeds.map((s) => (
+                                    <button key={s} className={`ytp-option-row ${playbackRate === s ? "active" : ""}`} onClick={() => { setPlaybackRate(s); setSettingsOpen(false); }}>
+                                      <span className="ytp-check-slot">{playbackRate === s && <Check size={14} />}</span>
+                                      <span>{s === 1 ? "Normal" : `${s}`}</span>
                                     </button>
                                   ))}
                                 </div>
-                              </div>
-
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label">
-                                  <span>Zoom &amp; Pan {zoomLevel > 1.01 ? "(Drag video)" : "(Ctrl+Wheel)"}</span>
-                                  <strong>{zoomLevel.toFixed(2)}x</strong>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={1}
-                                  max={3}
-                                  step={0.05}
-                                  value={zoomLevel}
-                                  onChange={(e) => {
-                                    const next = Number(e.target.value);
-                                    setZoomLevel(next);
-                                    if (next <= 1.01) setPanOffset({ x: 0, y: 0 });
-                                  }}
-                                />
-                                <div className="ytp-sync-btns">
-                                  <button type="button" onClick={() => { setZoomLevel(1); setPanOffset({ x: 0, y: 0 }); }}>1x</button>
-                                  <button type="button" onClick={() => setZoomLevel(1.5)}>1.5x</button>
-                                  <button type="button" onClick={() => setZoomLevel(2)}>2x</button>
-                                </div>
-                                {(panOffset.x !== 0 || panOffset.y !== 0) && (
-                                  <button type="button" className="ytp-ab-btn" style={{ marginTop: 4 }} onClick={() => setPanOffset({ x: 0, y: 0 })}>
-                                    Re-center Pan
-                                  </button>
+                              </>
+                            )}
+                            {settingsView === "audio" && (
+                              <>
+                                <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Audio & Output</button>
+                                <div className="ytp-menu-divider" />
+                                {onChangeVideoBoost && (
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Preamp Volume Boost</span><strong>{videoBoost}%</strong></div>
+                                    <input type="range" min={100} max={200} step={5} value={videoBoost} onChange={(e) => onChangeVideoBoost(Number(e.target.value))} />
+                                  </div>
                                 )}
-                              </div>
-
-                              <div className="ytp-inline-control">
-                                <div className="ytp-inline-label"><span>Orientation</span><strong>{rotationDeg}°{flipHorizontal ? " • Mirrored" : ""}</strong></div>
-                                <div className="ytp-geom-actions">
-                                  <button
-                                    type="button"
-                                    className={`ytp-ab-btn ${rotationDeg !== 0 ? "set" : ""}`}
-                                    onClick={() => setRotationDeg((r) => (r + 90) % 360)}
-                                  >
-                                    <RotateCw size={13} /> Rotate 90°
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`ytp-ab-btn ${flipHorizontal ? "set" : ""}`}
-                                    onClick={() => setFlipHorizontal((f) => !f)}
-                                  >
-                                    <FlipHorizontal2 size={13} /> Flip / Mirror
-                                  </button>
+                                {onChangeAudioDelayMs && (
+                                  <div className="ytp-sync-control">
+                                    <div className="ytp-inline-label"><span>Audio Delay ([ / ])</span><strong>{audioDelayMs > 0 ? `+${audioDelayMs}` : audioDelayMs} ms</strong></div>
+                                    <div className="ytp-sync-btns">
+                                      <button type="button" onClick={() => shiftAudioDelay(-100)}>-100ms</button>
+                                      <button type="button" onClick={() => onChangeAudioDelayMs(0)}>0ms</button>
+                                      <button type="button" onClick={() => shiftAudioDelay(100)}>+100ms</button>
+                                    </div>
+                                  </div>
+                                )}
+                                {audioOutputs.length > 0 && onSelectAudioOutput && (
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Output Device</span></div>
+                                    <select className="ytp-inline-select" value={selectedSinkId} onChange={(e) => onSelectAudioOutput(e.target.value)}>
+                                      {audioOutputs.map((dev) => (
+                                        <option key={dev.deviceId} value={dev.deviceId}>{dev.label}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-submenu-list">
+                                  {audioTracks.length === 0 ? <div className="ytp-empty-menu">Default Audio</div> : audioTracks.map((track) => (
+                                    <button key={track.stream_index} className={`ytp-option-row ${selectedAudioIndex === track.index ? "active" : ""}`} onClick={() => {
+                                      if (videoRef.current) resumeTimeRef.current = videoRef.current.currentTime;
+                                      onSelectAudioTrack(track.index);
+                                      setSettingsOpen(false);
+                                    }}>
+                                      <span className="ytp-check-slot">{selectedAudioIndex === track.index && <Check size={14} />}</span>
+                                      <span className="ytp-option-label">{track.title} ({track.language})</span>
+                                    </button>
+                                  ))}
                                 </div>
-                              </div>
-                            </div>
-                          </>
-                        )}
-                        {settingsView === "enhance" && videoEnhance && onChangeVideoEnhance && (
-                          <>
-                            <div className="ytp-enhance-header">
-                              <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Video enhancement</button>
-                              {onResetVideoEnhance && videoEnhance.mode !== "off" && (
-                                <button type="button" className="ytp-enhance-reset" onClick={onResetVideoEnhance} title="Reset to Original">
-                                  Reset
+                              </>
+                            )}
+                            {settingsView === "subs" && (
+                              <>
+                                <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Subtitles/CC</button>
+                                <div className="ytp-menu-divider" />
+                                {subtitles.length > 0 && (
+                                  <>
+                                    <div className="ytp-submenu-list">
+                                      <button className={`ytp-option-row ${activeSubId === null ? "active" : ""}`} onClick={() => { onSelectSubtitle(null); setSettingsOpen(false); }}>
+                                        <span className="ytp-check-slot">{activeSubId === null && <Check size={14} />}</span><span>Off</span>
+                                      </button>
+                                      {subtitles.map((sub) => (
+                                        <button key={sub.id} className={`ytp-option-row ${activeSubId === sub.id ? "active" : ""}`} onClick={() => { onSelectSubtitle(sub); setSettingsOpen(false); }}>
+                                          <span className="ytp-check-slot">{activeSubId === sub.id && <Check size={14} />}</span>
+                                          <span className="ytp-option-label">{sub.label}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <div className="ytp-menu-divider" />
+                                  </>
+                                )}
+                                <button className="ytp-load-sub-btn" onClick={() => { setSettingsOpen(false); onLoadExternalSubtitle(); }}>
+                                  <FolderOpen size={14} /><span>Load subtitles (.srt / .vtt / .ass)</span>
                                 </button>
-                              )}
-                            </div>
-                            <div className="ytp-menu-divider" />
-                            <div className="ytp-enhance-modes">
-                              {(["off", "auto", "custom"] as const).map((m) => (
+                                {onSelectSecondarySubtitle && subtitles.length > 0 && (
+                                  <>
+                                    <div className="ytp-menu-divider" />
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Secondary Track (Dual)</span></div>
+                                      <select
+                                        className="ytp-inline-select"
+                                        value={secondarySubId || ""}
+                                        onChange={(e) => {
+                                          const found = subtitles.find((s) => s.id === e.target.value) || null;
+                                          onSelectSecondarySubtitle(found);
+                                        }}
+                                      >
+                                        <option value="">Off</option>
+                                        {subtitles.map((sub) => (
+                                          <option key={sub.id} value={sub.id}>
+                                            {sub.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </>
+                                )}
+                                {onChangeSubtitleStyle && (
+                                  <>
+                                    <div className="ytp-menu-divider" />
+                                    <button className="ytp-menu-nav-row" onClick={() => setSettingsView("sub_style")}>
+                                      <span className="ytp-nav-left"><Sparkles size={15} /> Subtitle style</span>
+                                      <span className="ytp-nav-right">{subtitleStyle.fontSize}px<ChevronRight size={15} /></span>
+                                    </button>
+                                  </>
+                                )}
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-sync-control">
+                                  <div className="ytp-inline-label"><span>Subtitle Offset (G / H)</span><strong>{subtitleOffsetMs > 0 ? `+${subtitleOffsetMs}` : subtitleOffsetMs} ms</strong></div>
+                                  <div className="ytp-sync-btns">
+                                    <button type="button" onClick={() => shiftSubtitleOffset(-100)}>-100ms</button>
+                                    <button type="button" onClick={() => setSubtitleOffsetMs(0)}>0ms</button>
+                                    <button type="button" onClick={() => shiftSubtitleOffset(100)}>+100ms</button>
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                            {settingsView === "sub_style" && onChangeSubtitleStyle && (
+                              <>
+                                <div className="ytp-enhance-header">
+                                  <button className="ytp-submenu-back" onClick={() => setSettingsView("subs")}><ChevronLeft size={16} /> Subtitle style</button>
+                                  {onResetSubtitleStyle && (
+                                    <button type="button" className="ytp-enhance-reset" onClick={onResetSubtitleStyle}>Reset</button>
+                                  )}
+                                </div>
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-submenu-list ytp-enhance-sliders">
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Font Family</span></div>
+                                    <select
+                                      className="ytp-inline-select"
+                                      value={subtitleStyle.fontFamily}
+                                      onChange={(e) => onChangeSubtitleStyle({ fontFamily: e.target.value })}
+                                    >
+                                      <option value={'"Segoe UI", Arial, sans-serif'}>Segoe UI (Default)</option>
+                                      <option value="Arial, Helvetica, sans-serif">Arial</option>
+                                      <option value="Georgia, serif">Georgia Serif</option>
+                                      <option value={'"Trebuchet MS", sans-serif'}>Trebuchet MS</option>
+                                      <option value="Consolas, monospace">Consolas Mono</option>
+                                    </select>
+                                  </div>
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Font Size</span><strong>{subtitleStyle.fontSize}px</strong></div>
+                                    <input type="range" min={14} max={44} step={1} value={subtitleStyle.fontSize} onChange={(e) => onChangeSubtitleStyle({ fontSize: Number(e.target.value) })} />
+                                  </div>
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Text Color</span><strong>{subtitleStyle.textColor.toUpperCase()}</strong></div>
+                                    <div className="ytp-color-row">
+                                      {["#ffffff", "#fde047", "#4ade80", "#38bdf8", "#f472b6"].map((hex) => (
+                                        <button
+                                          type="button"
+                                          key={hex}
+                                          className={`ytp-color-dot ${subtitleStyle.textColor.toLowerCase() === hex ? "active" : ""}`}
+                                          style={{ backgroundColor: hex }}
+                                          onClick={() => onChangeSubtitleStyle({ textColor: hex })}
+                                        />
+                                      ))}
+                                      <input
+                                        type="color"
+                                        className="ytp-color-picker"
+                                        value={subtitleStyle.textColor}
+                                        onChange={(e) => onChangeSubtitleStyle({ textColor: e.target.value })}
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Outline</span><strong>{subtitleStyle.outlineSize}px</strong></div>
+                                    <input type="range" min={0} max={4} step={0.5} value={subtitleStyle.outlineSize} onChange={(e) => onChangeSubtitleStyle({ outlineSize: Number(e.target.value) })} />
+                                  </div>
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Background Opacity</span><strong>{subtitleStyle.bgOpacity}%</strong></div>
+                                    <input type="range" min={0} max={100} step={5} value={subtitleStyle.bgOpacity} onChange={(e) => onChangeSubtitleStyle({ bgOpacity: Number(e.target.value) })} />
+                                  </div>
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Vertical Position</span><strong>{subtitleStyle.verticalPos}%</strong></div>
+                                    <input type="range" min={4} max={85} step={1} value={subtitleStyle.verticalPos} onChange={(e) => onChangeSubtitleStyle({ verticalPos: Number(e.target.value) })} />
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                            {settingsView === "geometry" && (
+                              <>
+                                <div className="ytp-enhance-header">
+                                  <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Geometry</button>
+                                  {(aspectPreset !== "auto" || zoomLevel !== 1 || rotationDeg !== 0 || flipHorizontal || panOffset.x !== 0 || panOffset.y !== 0) && (
+                                    <button type="button" className="ytp-enhance-reset" onClick={resetGeometry}>Reset</button>
+                                  )}
+                                </div>
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-submenu-list ytp-enhance-sliders">
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Aspect Ratio</span><strong>{aspectPreset.toUpperCase()}</strong></div>
+                                    <div className="ytp-geom-chips">
+                                      {([
+                                        { id: "auto", label: "Auto" },
+                                        { id: "16:9", label: "16:9" },
+                                        { id: "21:9", label: "21:9" },
+                                        { id: "2.39:1", label: "2.39:1" },
+                                        { id: "fit", label: "Fit" },
+                                        { id: "fill", label: "Fill" },
+                                      ] as const).map((item) => (
+                                        <button
+                                          type="button"
+                                          key={item.id}
+                                          className={aspectPreset === item.id ? "active" : ""}
+                                          onClick={() => setAspectPreset(item.id)}
+                                        >
+                                          {item.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label">
+                                      <span>Zoom &amp; Pan {zoomLevel > 1.01 ? "(Drag video)" : "(Ctrl+Wheel)"}</span>
+                                      <strong>{zoomLevel.toFixed(2)}x</strong>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={1}
+                                      max={3}
+                                      step={0.05}
+                                      value={zoomLevel}
+                                      onChange={(e) => {
+                                        const next = Number(e.target.value);
+                                        setZoomLevel(next);
+                                        if (next <= 1.01) setPanOffset({ x: 0, y: 0 });
+                                      }}
+                                    />
+                                    <div className="ytp-sync-btns">
+                                      <button type="button" onClick={() => { setZoomLevel(1); setPanOffset({ x: 0, y: 0 }); }}>1x</button>
+                                      <button type="button" onClick={() => setZoomLevel(1.5)}>1.5x</button>
+                                      <button type="button" onClick={() => setZoomLevel(2)}>2x</button>
+                                    </div>
+                                    {(panOffset.x !== 0 || panOffset.y !== 0) && (
+                                      <button type="button" className="ytp-ab-btn" style={{ marginTop: 4 }} onClick={() => setPanOffset({ x: 0, y: 0 })}>
+                                        Re-center Pan
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="ytp-inline-control">
+                                    <div className="ytp-inline-label"><span>Orientation</span><strong>{rotationDeg}°{flipHorizontal ? " • Mirrored" : ""}</strong></div>
+                                    <div className="ytp-geom-actions">
+                                      <button
+                                        type="button"
+                                        className={`ytp-ab-btn ${rotationDeg !== 0 ? "set" : ""}`}
+                                        onClick={() => setRotationDeg((r) => (r + 90) % 360)}
+                                      >
+                                        <RotateCw size={13} /> Rotate 90°
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`ytp-ab-btn ${flipHorizontal ? "set" : ""}`}
+                                        onClick={() => setFlipHorizontal((f) => !f)}
+                                      >
+                                        <FlipHorizontal2 size={13} /> Flip / Mirror
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                            {settingsView === "enhance" && videoEnhance && onChangeVideoEnhance && (
+                              <>
+                                <div className="ytp-enhance-header">
+                                  <button className="ytp-submenu-back" onClick={() => setSettingsView("main")}><ChevronLeft size={16} /> Video enhancement</button>
+                                  {onResetVideoEnhance && videoEnhance.mode !== "off" && (
+                                    <button type="button" className="ytp-enhance-reset" onClick={onResetVideoEnhance} title="Reset to Original">
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="ytp-menu-divider" />
+                                <div className="ytp-enhance-modes">
+                                  {(["off", "auto", "custom"] as const).map((m) => (
+                                    <button
+                                      type="button"
+                                      key={m}
+                                      className={videoEnhance.mode === m ? "active" : ""}
+                                      onClick={() => onChangeVideoEnhance({ mode: m })}
+                                    >
+                                      {m === "off" ? "Original" : m === "auto" ? "Auto" : "Custom"}
+                                    </button>
+                                  ))}
+                                </div>
+                                {videoEnhance.mode === "custom" && (
+                                  <div className="ytp-submenu-list ytp-enhance-sliders">
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Brightness</span><strong>{videoEnhance.brightness}%</strong></div>
+                                      <input type="range" min={50} max={150} value={videoEnhance.brightness} onChange={(e) => onChangeVideoEnhance({ brightness: Number(e.target.value) })} />
+                                    </div>
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Contrast</span><strong>{videoEnhance.contrast}%</strong></div>
+                                      <input type="range" min={50} max={150} value={videoEnhance.contrast} onChange={(e) => onChangeVideoEnhance({ contrast: Number(e.target.value) })} />
+                                    </div>
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Saturation</span><strong>{videoEnhance.saturation}%</strong></div>
+                                      <input type="range" min={0} max={200} value={videoEnhance.saturation} onChange={(e) => onChangeVideoEnhance({ saturation: Number(e.target.value) })} />
+                                    </div>
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Sharpness Boost</span><strong>{videoEnhance.sharpness}%</strong></div>
+                                      <input type="range" min={0} max={100} value={videoEnhance.sharpness} onChange={(e) => onChangeVideoEnhance({ sharpness: Number(e.target.value) })} />
+                                    </div>
+                                    <div className="ytp-inline-control">
+                                      <div className="ytp-inline-label"><span>Color Tint / Hue</span><strong>{videoEnhance.hue}°</strong></div>
+                                      <input type="range" min={-180} max={180} value={videoEnhance.hue} onChange={(e) => onChangeVideoEnhance({ hue: Number(e.target.value) })} />
+                                    </div>
+                                  </div>
+                                )}
+                                <div className="ytp-menu-divider" />
                                 <button
                                   type="button"
-                                  key={m}
-                                  className={videoEnhance.mode === m ? "active" : ""}
-                                  onClick={() => onChangeVideoEnhance({ mode: m })}
+                                  className={`ytp-studio-launch-btn ${studioOpen || isVideoStudioModified(activeStudioProfile) ? "active" : ""}`}
+                                  onClick={() => {
+                                    setStudioOpen((o) => !o);
+                                    setSettingsOpen(false);
+                                  }}
                                 >
-                                  {m === "off" ? "Original" : m === "auto" ? "Auto" : "Custom"}
+                                  <Palette size={16} />
+                                  <span className="ytp-studio-launch-text">
+                                    <strong>{studioOpen ? "Close Video Studio" : "Video Studio & Color Grading"}</strong>
+                                    <small>LUTs, 3-way wheels, scopes &amp; split wipe</small>
+                                  </span>
+                                  <ChevronRight size={15} />
                                 </button>
-                              ))}
-                            </div>
-                            {videoEnhance.mode === "custom" && (
-                              <div className="ytp-submenu-list ytp-enhance-sliders">
-                                <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Brightness</span><strong>{videoEnhance.brightness}%</strong></div>
-                                  <input type="range" min={50} max={150} value={videoEnhance.brightness} onChange={(e) => onChangeVideoEnhance({ brightness: Number(e.target.value) })} />
-                                </div>
-                                <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Contrast</span><strong>{videoEnhance.contrast}%</strong></div>
-                                  <input type="range" min={50} max={150} value={videoEnhance.contrast} onChange={(e) => onChangeVideoEnhance({ contrast: Number(e.target.value) })} />
-                                </div>
-                                <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Saturation</span><strong>{videoEnhance.saturation}%</strong></div>
-                                  <input type="range" min={0} max={200} value={videoEnhance.saturation} onChange={(e) => onChangeVideoEnhance({ saturation: Number(e.target.value) })} />
-                                </div>
-                                <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Sharpness Boost</span><strong>{videoEnhance.sharpness}%</strong></div>
-                                  <input type="range" min={0} max={100} value={videoEnhance.sharpness} onChange={(e) => onChangeVideoEnhance({ sharpness: Number(e.target.value) })} />
-                                </div>
-                                <div className="ytp-inline-control">
-                                  <div className="ytp-inline-label"><span>Color Tint / Hue</span><strong>{videoEnhance.hue}°</strong></div>
-                                  <input type="range" min={-180} max={180} value={videoEnhance.hue} onChange={(e) => onChangeVideoEnhance({ hue: Number(e.target.value) })} />
-                                </div>
-                              </div>
+                              </>
                             )}
-                            <div className="ytp-menu-divider" />
-                            <button
-                              type="button"
-                              className={`ytp-studio-launch-btn ${studioOpen || isVideoStudioModified(activeStudioProfile) ? "active" : ""}`}
-                              onClick={() => {
-                                setStudioOpen((o) => !o);
-                                setSettingsOpen(false);
-                              }}
-                            >
-                              <Palette size={16} />
-                              <span className="ytp-studio-launch-text">
-                                <strong>{studioOpen ? "Close Video Studio" : "Video Studio & Color Grading"}</strong>
-                                <small>LUTs, 3-way wheels, scopes &amp; split wipe</small>
-                              </span>
-                              <ChevronRight size={15} />
-                            </button>
-                          </>
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
 
-                  <button
-                    className="ytp-btn"
-                    onClick={() => (onEnterCompactMiniplayer ? onEnterCompactMiniplayer() : togglePiP())}
-                    title="Always-on-Top Mini-Player"
-                  >
-                    <PictureInPicture2 size={19} />
-                  </button>
-                  <button className={`ytp-btn ${theater ? "active-icon" : ""}`} onClick={onToggleTheater} title="Theater mode (t)"><RectangleHorizontal size={20} /></button>
-                  <button className="ytp-btn" onClick={toggleFullscreen} title={isFullscreen ? "Exit fullscreen (f)" : "Fullscreen (f)"}>
-                    {isFullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
-                  </button>
+                      <button
+                        className="ytp-btn"
+                        onClick={() => (onEnterCompactMiniplayer ? onEnterCompactMiniplayer() : togglePiP())}
+                        title="Always-on-Top Mini-Player"
+                      >
+                        <PictureInPicture2 size={19} />
+                      </button>
+                      <button className={`ytp-btn ${theater ? "active-icon" : ""}`} onClick={onToggleTheater} title="Theater mode (t)"><RectangleHorizontal size={20} /></button>
+                      <button className="ytp-btn" onClick={toggleFullscreen} title={isFullscreen ? "Exit fullscreen (f)" : "Fullscreen (f)"}>
+                        {isFullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </>
-        )}
+            </>
+          )}
         </div>
 
         {canvasMenu && !loadingVideo && (

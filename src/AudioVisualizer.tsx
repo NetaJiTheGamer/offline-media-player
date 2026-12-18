@@ -98,6 +98,8 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       const cs = getComputedStyle(document.documentElement);
       const themeSp = cs.getPropertyValue("--sp-green").trim() || "#1db954";
       const mutedCol = cs.getPropertyValue("--muted").trim() || "#aaaaaa";
+      const textCol = cs.getPropertyValue("--text-primary").trim() || cs.getPropertyValue("--text").trim() || "#f1f1f1";
+      const surfaceAltCol = cs.getPropertyValue("--surface-alt").trim() || "rgba(255, 255, 255, 0.08)";
       const gainScale = Math.max(0.4, Math.min(2.2, intensity / 100));
 
       const hasLiveSignal = Boolean(analyserNode && isPlaying);
@@ -161,15 +163,17 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
 
           const grad = ctx.createLinearGradient(0, h, 0, Math.max(0, y));
           grad.addColorStop(0, accentRgb ? `rgba(${accentRgb}, 0.55)` : themeSp);
-          grad.addColorStop(1, accentRgb ? `rgb(${accentRgb})` : "#4ade80");
+          grad.addColorStop(1, accentRgb ? `rgb(${accentRgb})` : themeSp);
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.roundRect(x, y, barW, bh, 2);
           ctx.fill();
 
           const py = h - Math.max(4, peaks[i] * (h - 10)) - 2;
-          ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+          ctx.fillStyle = textCol;
+          ctx.globalAlpha = 0.78;
           ctx.fillRect(x, py, barW, 2);
+          ctx.globalAlpha = 1;
         }
       } else if (styleId === "mirror_wave") {
         const gap = 3;
@@ -306,7 +310,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
             const y = h - 3 - (r + 1) * segH - r * rowGap;
             const isLit = r < litRows;
             if (!isLit) {
-              ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+              ctx.fillStyle = surfaceAltCol;
             } else if (r >= rows - 2) {
               ctx.fillStyle = "#ff3b5c";
             } else if (r >= rows - 4) {

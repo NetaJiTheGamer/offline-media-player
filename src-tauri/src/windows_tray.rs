@@ -27,7 +27,7 @@ pub struct TrayMenuState {
 }
 
 #[cfg(windows)]
-fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded: bool) {
+pub(crate) fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded: bool) {
     // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DEFAULT = 0, DWMWCP_ROUND = 2
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DEFAULT: u32 = 0;
@@ -57,7 +57,7 @@ fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded: bool) {
 }
 
 #[cfg(not(windows))]
-fn apply_window_corner_preference(_win: &tauri::WebviewWindow, _rounded: bool) {}
+pub(crate) fn apply_window_corner_preference(_win: &tauri::WebviewWindow, _rounded: bool) {}
 
 fn show_and_focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -289,7 +289,7 @@ pub fn start_window_drag(app: AppHandle) {
 pub fn set_compact_miniplayer(
     app: AppHandle,
     enabled: bool,
-    media_kind: String,
+    _media_kind: String,
     always_on_top: bool,
 ) -> Result<bool, String> {
     let win = app
@@ -329,12 +329,8 @@ pub fn set_compact_miniplayer(
         }
         let _ = win.set_decorations(false);
         apply_window_corner_preference(&win, true);
-        let (target_w, target_h) = if media_kind == "video" {
-            (440.0, 268.0)
-        } else {
-            (400.0, 146.0)
-        };
-        let _ = win.set_min_size(Some(tauri::LogicalSize::new(320.0, 126.0)));
+        let (target_w, target_h) = (306.0, 306.0);
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(260.0, 260.0)));
         let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
         let _ = win.set_always_on_top(always_on_top);
         let _ = win.show();
@@ -355,8 +351,8 @@ pub fn set_compact_miniplayer(
         Ok(true)
     } else {
         let _ = win.set_always_on_top(false);
-        let _ = win.set_decorations(true);
-        apply_window_corner_preference(&win, false);
+        let _ = win.set_decorations(false);
+        apply_window_corner_preference(&win, true);
         let _ = win.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
 
         if let Some(ref state_mgr) = mgr {

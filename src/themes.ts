@@ -30,26 +30,26 @@ export interface ThemePreset {
 
 export const DEFAULT_THEME_CONFIG: ThemeConfig = {
   presetId: "midnight",
-  bg: "#0f0f0f",
-  sidebarBg: "#111111",
+  bg: "#000000",
+  sidebarBg: "#121212",
   surface: "#181818",
-  surfaceHover: "#242424",
-  border: "#2a2a2a",
-  text: "#f1f1f1",
-  muted: "#aaaaaa",
-  videoAccent: "#ff0033",
-  musicAccent: "#1db954",
-  uiRadius: 12,
-  glassBlur: 14,
+  surfaceHover: "#282828",
+  border: "#303030",
+  text: "#ffffff",
+  muted: "#b3b3b3",
+  videoAccent: "#1ed760",
+  musicAccent: "#1ed760",
+  uiRadius: 10,
+  glassBlur: 12,
   fontScale: 100,
-  glowIntensity: 60,
+  glowIntensity: 40,
 };
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
     id: "midnight",
-    name: "VMP Midnight",
-    tagline: "Classic cinema & Spotify dark",
+    name: "VMP Midnight (Spotify Dark)",
+    tagline: "Pure black canvas with dark charcoal panels & green accents",
     config: { ...DEFAULT_THEME_CONFIG },
   },
   {
@@ -363,45 +363,71 @@ export const VIDEO_ACCENT_SWATCHES = [
   "#22c55e",
 ];
 
-function hexToRgba(hex: string, alpha: number): string {
+function parseHexRgb(hex: string): [number, number, number] | null {
   const clean = hex.replace("#", "").trim();
   const full =
     clean.length === 3
       ? clean
-          .split("")
-          .map((c) => c + c)
-          .join("")
+        .split("")
+        .map((c) => c + c)
+        .join("")
       : clean;
   const num = Number.parseInt(full, 16);
   if (!Number.isFinite(num) || full.length !== 6) {
+    return null;
+  }
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) {
     return `rgba(15, 15, 15, ${alpha})`;
   }
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+export function isLightHexColor(hex: string): boolean {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return false;
+  const [r, g, b] = rgb;
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luma > 148;
+}
+
+export function getContrastTextHex(bgHex: string): "#0b0f17" | "#ffffff" {
+  return isLightHexColor(bgHex) ? "#0b0f17" : "#ffffff";
 }
 
 export function normalizeThemeConfig(raw?: Partial<ThemeConfig> | null): ThemeConfig {
+  const migratedRaw =
+    raw &&
+    raw.presetId === "midnight" &&
+    (raw.bg === "#0f0f0f" || raw.sidebarBg === "#111111")
+      ? {
+          ...DEFAULT_THEME_CONFIG,
+          fontScale: raw.fontScale ?? DEFAULT_THEME_CONFIG.fontScale,
+        }
+      : raw || {};
   return {
     ...DEFAULT_THEME_CONFIG,
-    ...(raw || {}),
+    ...migratedRaw,
     uiRadius:
-      typeof raw?.uiRadius === "number" && Number.isFinite(raw.uiRadius)
-        ? Math.min(22, Math.max(4, raw.uiRadius))
+      typeof migratedRaw?.uiRadius === "number" && Number.isFinite(migratedRaw.uiRadius)
+        ? Math.min(22, Math.max(4, migratedRaw.uiRadius))
         : DEFAULT_THEME_CONFIG.uiRadius,
     glassBlur:
-      typeof raw?.glassBlur === "number" && Number.isFinite(raw.glassBlur)
-        ? Math.min(24, Math.max(0, raw.glassBlur))
+      typeof migratedRaw?.glassBlur === "number" && Number.isFinite(migratedRaw.glassBlur)
+        ? Math.min(24, Math.max(0, migratedRaw.glassBlur))
         : DEFAULT_THEME_CONFIG.glassBlur,
     fontScale:
-      typeof raw?.fontScale === "number" && Number.isFinite(raw.fontScale)
-        ? Math.min(115, Math.max(90, raw.fontScale))
+      typeof migratedRaw?.fontScale === "number" && Number.isFinite(migratedRaw.fontScale)
+        ? Math.min(115, Math.max(90, migratedRaw.fontScale))
         : DEFAULT_THEME_CONFIG.fontScale,
     glowIntensity:
-      typeof raw?.glowIntensity === "number" && Number.isFinite(raw.glowIntensity)
-        ? Math.min(100, Math.max(0, raw.glowIntensity))
-        : DEFAULT_THEME_CONFIG.glowIntensity ?? 60,
+      typeof migratedRaw?.glowIntensity === "number" && Number.isFinite(migratedRaw.glowIntensity)
+        ? Math.min(200, Math.max(0, migratedRaw.glowIntensity))
+        : DEFAULT_THEME_CONFIG.glowIntensity ?? 40,
   };
 }
 
@@ -409,6 +435,11 @@ export function applyThemeVariables(rawTheme?: Partial<ThemeConfig> | null): voi
   if (typeof document === "undefined") return;
   const t = normalizeThemeConfig(rawTheme);
   const root = document.documentElement;
+  const isLight = t.presetId === "light-mode" || isLightHexColor(t.bg);
+  const videoContrast = getContrastTextHex(t.videoAccent);
+  const musicContrast = getContrastTextHex(t.musicAccent);
+
+  // Core theme tokens (preserved for compatibility)
   root.style.setProperty("--bg", t.bg);
   root.style.setProperty("--sidebar-bg", t.sidebarBg);
   root.style.setProperty("--panel-bg", t.sidebarBg);
@@ -419,13 +450,41 @@ export function applyThemeVariables(rawTheme?: Partial<ThemeConfig> | null): voi
   root.style.setProperty("--muted", t.muted);
   root.style.setProperty("--yt-red", t.videoAccent);
   root.style.setProperty("--sp-green", t.musicAccent);
-  root.style.setProperty("--topbar-bg", hexToRgba(t.bg, 0.92));
-  root.style.setProperty("--playerbar-bg", hexToRgba(t.sidebarBg, 0.94));
+  root.style.setProperty("--topbar-bg", t.bg);
+  root.style.setProperty("--playerbar-bg", t.bg);
   root.style.setProperty("--ui-radius", `${t.uiRadius}px`);
   root.style.setProperty("--glass-blur", `${t.glassBlur}px`);
   root.style.setProperty("--ui-scale", `${t.fontScale}%`);
-  root.style.setProperty("--glow-intensity", `${(t.glowIntensity ?? 60) / 100}`);
-  const isLight = t.presetId === "light-mode" || t.bg.toLowerCase().startsWith("#f");
+  root.style.setProperty("--glow-intensity", `${(t.glowIntensity ?? 40) / 100}`);
+
+  // Unified semantic design tokens
+  root.style.setProperty("--bg-app", t.bg);
+  root.style.setProperty("--bg-sidebar", t.sidebarBg);
+  root.style.setProperty("--bg-content", t.sidebarBg);
+  root.style.setProperty("--bg-surface", t.surface);
+  root.style.setProperty("--bg-surface-hover", t.surfaceHover);
+  root.style.setProperty("--bg-selected", isLight ? "#e2e8f0" : "#333333");
+  root.style.setProperty("--bg-popover", isLight ? "#ffffff" : "#242424");
+  root.style.setProperty("--bg-elevated", isLight ? "#ffffff" : "#181818");
+  root.style.setProperty("--bg-overlay", isLight ? "rgba(255, 255, 255, 0.96)" : "#242424");
+  root.style.setProperty("--bg-input", isLight ? "#ffffff" : "#181818");
+  root.style.setProperty("--surface-subtle", isLight ? "rgba(15, 23, 42, 0.04)" : "rgba(255, 255, 255, 0.05)");
+  root.style.setProperty("--surface-alt", isLight ? "rgba(15, 23, 42, 0.065)" : "#1f1f1f");
+  root.style.setProperty("--text-primary", t.text);
+  root.style.setProperty("--text-secondary", isLight ? "#334155" : "#b3b3b3");
+  root.style.setProperty("--text-muted", isLight ? "#64748b" : "#7a7a7a");
+  root.style.setProperty("--icon-disabled", isLight ? "#94a3b8" : "#535353");
+  root.style.setProperty("--border-subtle", t.border);
+  root.style.setProperty("--border-strong", isLight ? "rgba(15, 23, 42, 0.22)" : "#3a3a3a");
+  root.style.setProperty("--video-accent-soft", hexToRgba(t.videoAccent, isLight ? 0.14 : 0.16));
+  root.style.setProperty("--music-accent-soft", hexToRgba(t.musicAccent, isLight ? 0.14 : 0.16));
+  root.style.setProperty("--video-accent-contrast", videoContrast);
+  root.style.setProperty("--music-accent-contrast", musicContrast);
+  root.style.setProperty("--scrollbar-thumb", isLight ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.22)");
+  root.style.setProperty("--scrollbar-thumb-hover", isLight ? "rgba(15, 23, 42, 0.38)" : "rgba(255, 255, 255, 0.38)");
+  root.style.setProperty("--overlay-scrim", isLight ? "rgba(15, 23, 42, 0.44)" : "rgba(0, 0, 0, 0.72)");
+  root.style.setProperty("--shadow-elevated", isLight ? "0 14px 36px rgba(15, 23, 42, 0.14)" : "0 16px 40px rgba(0, 0, 0, 0.65)");
+
   root.dataset.themeMode = isLight ? "light" : "dark";
   root.style.colorScheme = isLight ? "light" : "dark";
   root.style.fontSize = `${(16 * t.fontScale) / 100}px`;

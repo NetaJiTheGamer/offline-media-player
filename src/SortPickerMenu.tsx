@@ -17,13 +17,13 @@ export const SORT_FIELD_OPTIONS: {
   id: ExplorerSortField;
   label: string;
 }[] = [
-  { id: "default", label: "Default" },
-  { id: "name", label: "Name" },
-  { id: "type", label: "Type / Format" },
-  { id: "size", label: "Size / Duration" },
-  { id: "date", label: "Date Added" },
-  { id: "tags", label: "Tags" },
-];
+    { id: "default", label: "Default" },
+    { id: "name", label: "Name" },
+    { id: "type", label: "Type / Format" },
+    { id: "size", label: "Size / Duration" },
+    { id: "date", label: "Date Added" },
+    { id: "tags", label: "Tags" },
+  ];
 
 export function renderSortFieldIcon(field: ExplorerSortField, size = 13) {
   switch (field) {
@@ -125,12 +125,12 @@ export function SortPickerMenu({
                       opt.id === "default"
                         ? "asc"
                         : active
-                        ? value.dir === "asc"
-                          ? "desc"
-                          : "asc"
-                        : opt.id === "date" || opt.id === "size"
-                        ? "desc"
-                        : "asc",
+                          ? value.dir === "asc"
+                            ? "desc"
+                            : "asc"
+                          : opt.id === "date" || opt.id === "size"
+                            ? "desc"
+                            : "asc",
                   });
                   setOpen(false);
                 }}

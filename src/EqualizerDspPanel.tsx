@@ -259,6 +259,8 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       const borderCol = cs.getPropertyValue("--border").trim() || "#2a2a2a";
       const mutedCol = cs.getPropertyValue("--muted").trim() || "#aaaaaa";
       const textCol = cs.getPropertyValue("--text").trim() || "#f1f1f1";
+      const surfaceAltCol = cs.getPropertyValue("--surface-alt").trim() || "rgba(255, 255, 255, 0.09)";
+      const panelCol = cs.getPropertyValue("--panel-bg").trim() || "#121212";
 
       ctx.clearRect(0, 0, w, h);
       const cx = w / 2;
@@ -353,7 +355,7 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       ctx.globalAlpha = 1;
 
       // Center Listener Head Silhouette + Nose cone + Ears
-      ctx.fillStyle = "rgba(255, 255, 255, 0.09)";
+      ctx.fillStyle = surfaceAltCol;
       ctx.strokeStyle = textCol;
       ctx.lineWidth = 1.6;
       // Headband / nose cue
@@ -378,8 +380,8 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
         channelMode === "left"
           ? -maxR * 0.72
           : channelMode === "right"
-          ? maxR * 0.72
-          : effBal * (maxR * 0.78);
+            ? maxR * 0.72
+            : effBal * (maxR * 0.78);
 
       if (spatial8DEnabled) {
         // Orbiting 8D sound orb + fading trail
@@ -411,8 +413,8 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
         ctx.arc(fx, fy, 6, 0, Math.PI * 2);
         ctx.fillStyle = accentHex;
         ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = panelCol;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
       }
 
@@ -429,14 +431,14 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       const modeDesc = spatial8DEnabled
         ? `8D Orbit • Dist ${Math.round(spatial8DDistance)}%`
         : Math.abs(effBal) > 0.02
-        ? `Balance ${effBal < 0 ? `L ${Math.round(Math.abs(effBal) * 100)}%` : `R ${Math.round(effBal * 100)}%`}`
-        : spatialNorm > 0.02
-        ? `Wide Stage ${spatialAmount}%`
-        : cfNorm > 0.02
-        ? `Crossfeed ${crossfeedAmount}%`
-        : channelMode === "mono"
-        ? "Centered Mono"
-        : "Centered Stereo";
+          ? `Balance ${effBal < 0 ? `L ${Math.round(Math.abs(effBal) * 100)}%` : `R ${Math.round(effBal * 100)}%`}`
+          : spatialNorm > 0.02
+            ? `Wide Stage ${spatialAmount}%`
+            : cfNorm > 0.02
+              ? `Crossfeed ${crossfeedAmount}%`
+              : channelMode === "mono"
+                ? "Centered Mono"
+                : "Centered Stereo";
       ctx.fillText(modeDesc, cx, h - 6);
 
       ctx.restore();
@@ -658,12 +660,14 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
       ctx.textBaseline = "middle";
       dbTicks.forEach((dbVal) => {
         const y = padT + ((range - dbVal) / (range * 2)) * plotH;
-        ctx.strokeStyle = dbVal === 0 ? "rgba(255,255,255,0.22)" : borderCol;
+        ctx.strokeStyle = dbVal === 0 ? mutedCol : borderCol;
+        ctx.globalAlpha = dbVal === 0 ? 0.55 : 1;
         ctx.lineWidth = dbVal === 0 ? 1.2 : 0.7;
         ctx.beginPath();
         ctx.moveTo(padL, y);
         ctx.lineTo(width - padR, y);
         ctx.stroke();
+        ctx.globalAlpha = 1;
 
         ctx.fillStyle = mutedCol;
         ctx.textAlign = "right";
@@ -931,8 +935,8 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
               {curveHover
                 ? `${curveHover.freqLabel} • ${formatDb(curveHover.db)}`
                 : isAudioPlaying
-                ? "Live Spectrum • 20 Hz – 20 kHz"
-                : "Response Curve • 20 Hz – 20 kHz"}
+                  ? "Live Spectrum • 20 Hz – 20 kHz"
+                  : "Response Curve • 20 Hz – 20 kHz"}
             </span>
           </div>
         </div>
@@ -959,10 +963,10 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
               {dsp.mode === "graphic31"
                 ? "31-Band ISO 1/3-Octave Fader Deck"
                 : dsp.mode === "graphic10"
-                ? "10-Band Graphic Fader Deck"
-                : dsp.mode === "parametric"
-                ? "6-Band Parametric Filter Bank"
-                : `AutoEQ Profile: ${activeAutoEq.name}`}
+                  ? "10-Band Graphic Fader Deck"
+                  : dsp.mode === "parametric"
+                    ? "6-Band Parametric Filter Bank"
+                    : `AutoEQ Profile: ${activeAutoEq.name}`}
             </span>
           </div>
 
@@ -1466,8 +1470,8 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
                       {spatial8DDistance <= 25
                         ? `Close (${spatial8DDistance}%)`
                         : spatial8DDistance >= 75
-                        ? `Far (${spatial8DDistance}%)`
-                        : `Mid (${spatial8DDistance}%)`}
+                          ? `Far (${spatial8DDistance}%)`
+                          : `Mid (${spatial8DDistance}%)`}
                     </strong>
                     <button
                       type="button"

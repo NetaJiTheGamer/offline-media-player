@@ -1,6 +1,17 @@
 import { ViewLayoutMode } from "./viewLayouts";
 
-export type ExplorerSortField = "default" | "name" | "type" | "size" | "date" | "tags";
+export type ExplorerSortField =
+  | "default"
+  | "name"
+  | "type"
+  | "size"
+  | "date"
+  | "tags"
+  | "title"
+  | "artist"
+  | "album"
+  | "duration"
+  | "play_count";
 export type ExplorerSortDir = "asc" | "desc";
 
 export interface ExplorerSortState {
@@ -60,6 +71,10 @@ export function sortMediaList<T extends SortableMediaLike>(
     durations?: Record<string, number>;
     itemTags?: Record<string, string[]>;
     folderNames?: Record<string, string>;
+    titles?: Record<string, string>;
+    artists?: Record<string, string>;
+    albums?: Record<string, string>;
+    playCounts?: Record<string, number>;
   }
 ): T[] {
   if (sort.field === "default" || items.length < 2) return items;
@@ -67,12 +82,51 @@ export function sortMediaList<T extends SortableMediaLike>(
   const firstSeenAt = opts?.firstSeenAt || {};
   const durations = opts?.durations || {};
   const itemTags = opts?.itemTags || {};
+  const titles = opts?.titles || {};
+  const artists = opts?.artists || {};
+  const albums = opts?.albums || {};
+  const playCounts = opts?.playCounts || {};
 
   return [...items].sort((a, b) => {
     if (sort.field === "name") {
       return (
         a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) * factor
       );
+    }
+    if (sort.field === "title") {
+      const ta = titles[a.path] || a.name;
+      const tb = titles[b.path] || b.name;
+      return ta.localeCompare(tb, undefined, { numeric: true, sensitivity: "base" }) * factor;
+    }
+    if (sort.field === "artist") {
+      const aa = artists[a.path] || "";
+      const ab = artists[b.path] || "";
+      if (aa && !ab) return -1;
+      if (!aa && ab) return 1;
+      const cmp = aa.localeCompare(ab, undefined, { numeric: true, sensitivity: "base" });
+      if (cmp !== 0) return cmp * factor;
+      return (titles[a.path] || a.name).localeCompare(titles[b.path] || b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+    if (sort.field === "album") {
+      const aa = albums[a.path] || "";
+      const ab = albums[b.path] || "";
+      if (aa && !ab) return -1;
+      if (!aa && ab) return 1;
+      const cmp = aa.localeCompare(ab, undefined, { numeric: true, sensitivity: "base" });
+      if (cmp !== 0) return cmp * factor;
+      return (titles[a.path] || a.name).localeCompare(titles[b.path] || b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+    if (sort.field === "duration") {
+      const da = durations[a.path] || 0;
+      const db = durations[b.path] || 0;
+      if (da !== db) return (da - db) * factor;
+      return (titles[a.path] || a.name).localeCompare(titles[b.path] || b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+    if (sort.field === "play_count") {
+      const pa = playCounts[a.path] || 0;
+      const pb = playCounts[b.path] || 0;
+      if (pa !== pb) return (pa - pb) * factor;
+      return (titles[a.path] || a.name).localeCompare(titles[b.path] || b.name, undefined, { numeric: true, sensitivity: "base" });
     }
     if (sort.field === "type") {
       const extCmp = a.ext.localeCompare(b.ext, undefined, { sensitivity: "base" });
