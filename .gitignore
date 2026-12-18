@@ -19,6 +19,7 @@ dist-ssr
 # Tauri & bundled binaries
 src-tauri/target
 src-tauri/resources/*.exe
+.cargo/
 
 # Editor directories and files
 .vscode/*
