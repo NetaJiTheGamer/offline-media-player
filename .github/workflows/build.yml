@@ -64,6 +64,10 @@ jobs:
           SIGN_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = "Continue"
+          if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
           $buildId = if ($env:GITHUB_SHA) { $env:GITHUB_SHA.Substring(0, [Math]::Min(12, $env:GITHUB_SHA.Length)) } else { "ci" }
           "VMP_BUILD_ID=$buildId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           if ([string]::IsNullOrWhiteSpace($env:SIGN_KEY)) {
@@ -73,12 +77,28 @@ jobs:
             "has_key=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             $ver = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
             $tag = "v$ver"
-            gh release view $tag *> $null
+            $releaseExists = $false
+            gh release view $tag 2>&1 | Out-Null
             if ($LASTEXITCODE -eq 0) {
+              $releaseExists = $true
+            }
+            $global:LASTEXITCODE = 0
+            if ($releaseExists) {
               Write-Host "Release $tag already exists — replacing it cleanly for same-version hotfix build $buildId..."
-              gh release delete $tag --yes --cleanup-tag
+              gh release delete $tag --yes --cleanup-tag 2>&1 | Out-Null
+              $global:LASTEXITCODE = 0
+            } else {
+              # Also clean up a stray tag if a previous release was deleted manually
+              $tagRef = git ls-remote --tags origin "refs/tags/$tag" 2>$null
+              $global:LASTEXITCODE = 0
+              if ($tagRef) {
+                Write-Host "Cleaning up existing remote tag $tag before publishing..."
+                git push origin ":refs/tags/$tag" 2>&1 | Out-Null
+                $global:LASTEXITCODE = 0
+              }
             }
           }
+          exit 0
 
       - name: Build & Publish Signed Windows Release
         if: steps.sign_check.outputs.has_key == 'true'
