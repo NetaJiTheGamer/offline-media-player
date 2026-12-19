@@ -96,7 +96,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       ctx.scale(dpr, dpr);
 
       const cs = getComputedStyle(document.documentElement);
-      const themeSp = cs.getPropertyValue("--sp-green").trim() || "#1db954";
+      const themeSp = cs.getPropertyValue("--sp-green").trim() || "#ffffff";
       const mutedCol = cs.getPropertyValue("--muted").trim() || "#aaaaaa";
       const textCol = cs.getPropertyValue("--text-primary").trim() || cs.getPropertyValue("--text").trim() || "#f1f1f1";
       const surfaceAltCol = cs.getPropertyValue("--surface-alt").trim() || "rgba(255, 255, 255, 0.08)";
@@ -312,9 +312,9 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
             if (!isLit) {
               ctx.fillStyle = surfaceAltCol;
             } else if (r >= rows - 2) {
-              ctx.fillStyle = "#ff3b5c";
+              ctx.fillStyle = "#ffffff";
             } else if (r >= rows - 4) {
-              ctx.fillStyle = "#facc15";
+              ctx.fillStyle = "#d4d4d4";
             } else {
               ctx.fillStyle = accentRgb ? `rgb(${accentRgb})` : themeSp;
             }

@@ -29,9 +29,12 @@ pub struct TrayMenuState {
 #[cfg(windows)]
 pub(crate) fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded: bool) {
     // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DEFAULT = 0, DWMWCP_ROUND = 2
+    // DWMWA_BORDER_COLOR = 34, DWMWA_COLOR_NONE = 0xFFFFFFFE, DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DEFAULT: u32 = 0;
     const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
     #[link(name = "dwmapi")]
     extern "system" {
@@ -50,6 +53,12 @@ pub(crate) fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded
                 hwnd.0,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &pref as *const u32,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_BORDER_COLOR,
+                &DWMWA_COLOR_NONE as *const u32,
                 std::mem::size_of::<u32>() as u32,
             );
         }

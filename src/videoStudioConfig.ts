@@ -63,32 +63,32 @@ export const BUILT_IN_LUTS: BuiltInLutPreset[] = [
   {
     id: "flat",
     name: "Flat / Default",
-    swatchGradient: "linear-gradient(135deg, #2b2b32 0%, #646472 100%)",
+    swatchGradient: "linear-gradient(135deg, #2b2b2b 0%, #666666 100%)",
     tagline: "Neutral ungraded pass-through",
   },
   {
     id: "teal_orange",
-    name: "Teal & Orange",
-    swatchGradient: "linear-gradient(135deg, #0d6e78 0%, #f97316 100%)",
-    tagline: "Blockbuster cool shadows & warm skin highlights",
+    name: "Crimson & Charcoal",
+    swatchGradient: "linear-gradient(135deg, #1f1f1f 0%, #dc2626 100%)",
+    tagline: "Deep shadow contrast & vivid crimson warmth",
   },
   {
     id: "noir",
     name: "Noir Silver",
-    swatchGradient: "linear-gradient(135deg, #09090b 0%, #d4d4d8 100%)",
+    swatchGradient: "linear-gradient(135deg, #090909 0%, #d4d4d4 100%)",
     tagline: "Crisp monochrome silver-halide contrast",
   },
   {
     id: "cinema_warm",
-    name: "Cinema Warm",
-    swatchGradient: "linear-gradient(135deg, #3b1f14 0%, #f59e0b 100%)",
-    tagline: "Golden film emulsion warmth & soft roll-off",
+    name: "Ruby Emulsion",
+    swatchGradient: "linear-gradient(135deg, #2b1111 0%, #ef4444 100%)",
+    tagline: "Classic dark theater film tone & soft highlight roll-off",
   },
   {
     id: "high_contrast",
     name: "High Contrast",
-    swatchGradient: "linear-gradient(135deg, #111827 0%, #ef4444 100%)",
-    tagline: "Punchy deep blacks & vivid highlights",
+    swatchGradient: "linear-gradient(135deg, #0a0a0a 0%, #ffffff 100%)",
+    tagline: "Punchy deep blacks & crisp highlights",
   },
 ];
 

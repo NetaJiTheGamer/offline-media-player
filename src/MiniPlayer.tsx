@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Captions,
   Check,
-  Film,
+  Expand,
   Heart,
   ListMusic,
   Maximize2,
@@ -17,7 +17,6 @@ import {
   Plus,
   Repeat,
   Repeat1,
-  Share,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -26,7 +25,6 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { extractDominantCoverColors } from "./coverColor";
 import { TransportPreviewItem, TransportPreviewTrigger } from "./TransportPreviewPopover";
 
 export type MiniRepeatMode = "off" | "all" | "one";
@@ -43,6 +41,8 @@ interface MiniPlayerProps {
   subtitle: string;
   artworkUrl: string | null;
   videoStage?: ReactNode;
+  videoFrameRef?: RefObject<HTMLDivElement | null>;
+  videoPassthrough?: boolean;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -105,6 +105,8 @@ export function MiniPlayer({
   subtitle,
   artworkUrl,
   videoStage,
+  videoFrameRef,
+  videoPassthrough = false,
   isPlaying,
   currentTime,
   duration,
@@ -145,48 +147,94 @@ export function MiniPlayer({
   onOpenLyrics,
   onToggleAlwaysOnTop,
 }: MiniPlayerProps) {
-  const [tintRgb, setTintRgb] = useState<string>("120, 26, 44");
   const [volOpen, setVolOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [volDragging, setVolDragging] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (mediaKind !== "music" || !artworkUrl) {
-      setTintRgb("36, 36, 36");
-      return;
-    }
-    extractDominantCoverColors(artworkUrl)
-      .then((res) => {
-        if (!cancelled && res?.primaryRgb) {
-          setTintRgb(res.primaryRgb);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setTintRgb("68, 22, 32");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mediaKind, artworkUrl]);
+  const volTrackRef = useRef<HTMLDivElement | null>(null);
+  const volCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const closeAll = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if (!target.closest(".mp-vol-anchor")) setVolOpen(false);
-      if (!target.closest(".mp-more-anchor")) setMoreOpen(false);
+      if (!target.closest(".mp-vol-anchor") && !volDragging) setVolOpen(false);
       if (!target.closest(".mp-subs-anchor")) setSubsOpen(false);
       if (!target.closest(".mp-speed-anchor")) setSpeedOpen(false);
       if (!target.closest(".mp-add-anchor")) setAddMenuOpen(false);
     };
     window.addEventListener("mousedown", closeAll);
     return () => window.removeEventListener("mousedown", closeAll);
+  }, [volDragging]);
+
+  useEffect(() => {
+    return () => {
+      if (volCloseTimerRef.current) window.clearTimeout(volCloseTimerRef.current);
+    };
   }, []);
+
+  const openVolHover = () => {
+    if (volCloseTimerRef.current) {
+      window.clearTimeout(volCloseTimerRef.current);
+      volCloseTimerRef.current = null;
+    }
+    setVolOpen(true);
+  };
+
+  const scheduleVolClose = () => {
+    if (volDragging) return;
+    if (volCloseTimerRef.current) window.clearTimeout(volCloseTimerRef.current);
+    volCloseTimerRef.current = window.setTimeout(() => {
+      setVolOpen(false);
+    }, 180);
+  };
+
+  const applyVerticalVolumeFromClientY = useCallback(
+    (clientY: number) => {
+      const track = volTrackRef.current;
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = 1 - (clientY - rect.top) / rect.height;
+      const clamped = Math.max(0, Math.min(1, +ratio.toFixed(2)));
+      onChangeVolume(clamped);
+    },
+    [onChangeVolume]
+  );
+
+  const handleVolPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setVolDragging(true);
+    openVolHover();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    applyVerticalVolumeFromClientY(e.clientY);
+  };
+
+  const handleVolPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!volDragging) return;
+    e.preventDefault();
+    applyVerticalVolumeFromClientY(e.clientY);
+  };
+
+  const handleVolPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!volDragging) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    setVolDragging(false);
+  };
 
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const safeTime = Math.max(
@@ -209,8 +257,8 @@ export function MiniPlayer({
   return (
     <div
       ref={shellRef}
-      className={`mp-shell ${mediaKind === "video" ? "video-mode" : "music-mode"}`}
-      style={{ "--mp-tint-rgb": tintRgb } as CSSProperties}
+      className={`mp-shell ${mediaKind === "video" ? "video-mode" : "music-mode"} ${videoPassthrough ? "video-passthrough" : ""}`}
+      style={{ "--mp-tint-rgb": "34, 34, 34" } as CSSProperties}
     >
       {/* Top Minimal Header */}
       <div
@@ -237,11 +285,23 @@ export function MiniPlayer({
         </button>
       </div>
 
-      {/* Central Artwork / Live Video Area + Overlaid Controls */}
-      <div className="mp-stage">
+      {/* Central Artwork / Live Video Preview (Clean, no controls overlaid across middle) */}
+      <div className={`mp-stage ${videoPassthrough ? "video-passthrough" : ""}`}>
         {mediaKind === "video" ? (
-          <div className="mp-video-frame" onClick={onTogglePlayPause}>
-            {videoStage}
+          <div
+            ref={videoFrameRef}
+            className={`mp-video-frame ${videoPassthrough ? "video-passthrough" : ""}`}
+            onClick={videoPassthrough ? undefined : onTogglePlayPause}
+          >
+            {videoPassthrough ? null : videoStage ? (
+              videoStage
+            ) : artworkUrl ? (
+              <img src={artworkUrl} alt={title} className="mp-video-fallback-img" />
+            ) : (
+              <div className="mp-music-art-fallback">
+                <Music size={40} />
+              </div>
+            )}
           </div>
         ) : (
           <div className="mp-music-backdrop" onClick={onTogglePlayPause}>
@@ -250,338 +310,15 @@ export function MiniPlayer({
                 <img src={artworkUrl} alt={title} className="mp-music-art-img" />
               ) : (
                 <div className="mp-music-art-fallback">
-                  <Music size={42} />
+                  <Music size={40} />
                 </div>
               )}
             </div>
           </div>
         )}
-
-        {/* Horizontal Playback Controls Overlaid on Lower-Middle Media Area */}
-        <div
-          className={`mp-controls-overlay ${!isPlaying ? "visible" : ""}`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* 1. Volume */}
-          <div
-            className="mp-vol-anchor"
-            onMouseEnter={() => setVolOpen(true)}
-            onMouseLeave={() => setVolOpen(false)}
-          >
-            <button
-              type="button"
-              className={`mp-ctrl-btn ${muted || effectiveVol === 0 ? "muted" : ""}`}
-              onClick={onToggleMute}
-              title={muted || effectiveVol === 0 ? "Unmute" : `Mute (${volPct}%)`}
-              aria-label={muted ? "Unmute" : "Mute"}
-            >
-              {muted || effectiveVol === 0 ? (
-                <VolumeX size={17} />
-              ) : effectiveVol < 0.5 ? (
-                <Volume1 size={17} />
-              ) : (
-                <Volume2 size={17} />
-              )}
-            </button>
-            {volOpen && (
-              <div className="mp-vol-popover">
-                <input
-                  type="range"
-                  className="mp-vol-range"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={effectiveVol}
-                  aria-label="Mini player volume"
-                  style={{ "--mp-pct": `${volPct}%` } as CSSProperties}
-                  onChange={(e) => onChangeVolume(Number(e.target.value))}
-                />
-                <span className="mp-vol-pct">{volPct}%</span>
-              </div>
-            )}
-          </div>
-
-          {mediaKind === "music" ? (
-            <>
-              {/* 2. Shuffle */}
-              <button
-                type="button"
-                className={`mp-ctrl-btn ${shuffle ? "active" : ""}`}
-                onClick={onToggleShuffle}
-                title={shuffle ? "Shuffle: On" : "Shuffle: Off"}
-                aria-label="Shuffle"
-                aria-pressed={shuffle}
-              >
-                <Shuffle size={16} />
-              </button>
-
-              {/* 3. Previous */}
-              <TransportPreviewTrigger preview={prevPreview} preferredSide="top">
-                <button
-                  type="button"
-                  className="mp-ctrl-btn"
-                  disabled={!canPrev}
-                  onClick={onPrev}
-                  aria-label="Previous track"
-                >
-                  <SkipBack size={18} fill="currentColor" />
-                </button>
-              </TransportPreviewTrigger>
-
-              {/* 4. Larger Central Play / Pause */}
-              <button
-                type="button"
-                className="mp-play-btn"
-                onClick={onTogglePlayPause}
-                title={isPlaying ? "Pause" : "Play"}
-                aria-label={isPlaying ? "Pause" : "Play"}
-              >
-                {isPlaying ? (
-                  <Pause size={19} fill="currentColor" />
-                ) : (
-                  <Play size={19} fill="currentColor" />
-                )}
-              </button>
-
-              {/* 5. Next */}
-              <TransportPreviewTrigger preview={nextPreview} preferredSide="top">
-                <button
-                  type="button"
-                  className="mp-ctrl-btn"
-                  disabled={!canNext}
-                  onClick={onNext}
-                  aria-label="Next track"
-                >
-                  <SkipForward size={18} fill="currentColor" />
-                </button>
-              </TransportPreviewTrigger>
-
-              {/* 6. Repeat (Off -> All -> One) */}
-              <button
-                type="button"
-                className={`mp-ctrl-btn ${repeatMode !== "off" ? "active" : ""}`}
-                onClick={onCycleRepeat}
-                title={
-                  repeatMode === "one"
-                    ? "Repeat: One"
-                    : repeatMode === "all"
-                      ? "Repeat: All"
-                      : "Repeat: Off"
-                }
-                aria-label="Repeat mode"
-              >
-                {repeatMode === "one" ? <Repeat1 size={17} /> : <Repeat size={16} />}
-              </button>
-            </>
-          ) : (
-            <>
-              {/* 2. Previous Video */}
-              <TransportPreviewTrigger preview={prevPreview} preferredSide="top">
-                <button
-                  type="button"
-                  className="mp-ctrl-btn"
-                  disabled={!canPrev}
-                  onClick={onPrev}
-                  aria-label="Previous video"
-                >
-                  <SkipBack size={18} fill="currentColor" />
-                </button>
-              </TransportPreviewTrigger>
-
-              {/* 3. Larger Central Play / Pause */}
-              <button
-                type="button"
-                className="mp-play-btn"
-                onClick={onTogglePlayPause}
-                title={isPlaying ? "Pause" : "Play"}
-                aria-label={isPlaying ? "Pause" : "Play"}
-              >
-                {isPlaying ? (
-                  <Pause size={19} fill="currentColor" />
-                ) : (
-                  <Play size={19} fill="currentColor" />
-                )}
-              </button>
-
-              {/* 4. Next Video */}
-              <TransportPreviewTrigger preview={nextPreview} preferredSide="top">
-                <button
-                  type="button"
-                  className="mp-ctrl-btn"
-                  disabled={!canNext}
-                  onClick={onNext}
-                  aria-label="Next video"
-                >
-                  <SkipForward size={18} fill="currentColor" />
-                </button>
-              </TransportPreviewTrigger>
-
-              {/* 5. Subtitles / Captions */}
-              <div className="mp-subs-anchor">
-                <button
-                  type="button"
-                  className={`mp-ctrl-btn ${activeSubId ? "active" : ""}`}
-                  disabled={subtitles.length === 0}
-                  onClick={() => {
-                    if (subtitles.length <= 1 && onSelectSubtitle) {
-                      onSelectSubtitle(activeSubId ? null : subtitles[0]?.id || null);
-                    } else {
-                      setSubsOpen((o) => !o);
-                      setSpeedOpen(false);
-                      setMoreOpen(false);
-                    }
-                  }}
-                  title={
-                    subtitles.length === 0
-                      ? "No subtitles available"
-                      : activeSubId
-                        ? "Subtitles: On"
-                        : "Subtitles: Off"
-                  }
-                  aria-label="Subtitles"
-                >
-                  <Captions size={17} />
-                </button>
-                {subsOpen && subtitles.length > 0 && (
-                  <div className="mp-menu-popover">
-                    <button
-                      type="button"
-                      className={`mp-menu-item ${!activeSubId ? "active" : ""}`}
-                      onClick={() => {
-                        onSelectSubtitle?.(null);
-                        setSubsOpen(false);
-                      }}
-                    >
-                      <span>Off</span>
-                      {!activeSubId && <Check size={12} />}
-                    </button>
-                    {subtitles.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className={`mp-menu-item ${activeSubId === s.id ? "active" : ""}`}
-                        onClick={() => {
-                          onSelectSubtitle?.(s.id);
-                          setSubsOpen(false);
-                        }}
-                      >
-                        <span className="truncate-text">{s.label || s.language}</span>
-                        {activeSubId === s.id && <Check size={12} />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* 6. Playback Speed */}
-              <div className="mp-speed-anchor">
-                <button
-                  type="button"
-                  className={`mp-ctrl-btn mp-speed-btn ${playbackRate !== 1 ? "active" : ""}`}
-                  onClick={() => {
-                    setSpeedOpen((o) => !o);
-                    setSubsOpen(false);
-                    setMoreOpen(false);
-                  }}
-                  title={`Playback speed: ${playbackRate}x`}
-                  aria-label="Playback speed"
-                >
-                  <span>{playbackRate}x</span>
-                </button>
-                {speedOpen && (
-                  <div className="mp-menu-popover">
-                    {SPEED_OPTIONS.map((sp) => (
-                      <button
-                        key={sp}
-                        type="button"
-                        className={`mp-menu-item ${playbackRate === sp ? "active" : ""}`}
-                        onClick={() => {
-                          onChangeSpeed?.(sp);
-                          setSpeedOpen(false);
-                        }}
-                      >
-                        <span>{sp}x</span>
-                        {playbackRate === sp && <Check size={12} />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* 7. Additional Options / Open in Main Player */}
-          <div className="mp-more-anchor">
-            <button
-              type="button"
-              className={`mp-ctrl-btn ${moreOpen ? "active" : ""}`}
-              onClick={() => {
-                setMoreOpen((o) => !o);
-                setSubsOpen(false);
-                setSpeedOpen(false);
-              }}
-              title="Open in main player & options"
-              aria-label="Open in main player & options"
-            >
-              <Share size={16} />
-            </button>
-            {moreOpen && (
-              <div className="mp-menu-popover align-right">
-                <button
-                  type="button"
-                  className="mp-menu-item"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onExpandToMain();
-                  }}
-                >
-                  <Maximize2 size={13} />
-                  <span>Open in Main Player</span>
-                </button>
-                {mediaKind === "video" && onFullscreenVideo && (
-                  <button
-                    type="button"
-                    className="mp-menu-item"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onFullscreenVideo();
-                    }}
-                  >
-                    <Film size={13} />
-                    <span>Fullscreen Video</span>
-                  </button>
-                )}
-                {mediaKind === "music" && onOpenLyrics && (
-                  <button
-                    type="button"
-                    className="mp-menu-item"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onOpenLyrics();
-                    }}
-                  >
-                    <Mic2 size={13} />
-                    <span>Lyrics View</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="mp-menu-item"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onToggleAlwaysOnTop();
-                  }}
-                >
-                  {alwaysOnTop ? <PinOff size={13} /> : <Pin size={13} />}
-                  <span>{alwaysOnTop ? "Always on Top: On" : "Always on Top: Off"}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
       </div>
 
-      {/* Timeline Row Below Media Area */}
+      {/* Timeline Row Below Preview */}
       <div className="mp-timeline">
         <div className="mp-time-labels">
           <span>{formatTime(safeTime)}</span>
@@ -684,6 +421,279 @@ export function MiniPlayer({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Centered Main Transport Row Below Preview: Previous | Play/Pause | Next */}
+      <div className="mp-main-transport">
+        <TransportPreviewTrigger preview={prevPreview} preferredSide="top">
+          <button
+            type="button"
+            className="mp-ctrl-btn mp-transport-side"
+            disabled={!canPrev}
+            onClick={onPrev}
+            aria-label={mediaKind === "video" ? "Previous video" : "Previous track"}
+          >
+            <SkipBack size={18} fill="currentColor" />
+          </button>
+        </TransportPreviewTrigger>
+
+        <button
+          type="button"
+          className="mp-play-btn"
+          onClick={onTogglePlayPause}
+          title={isPlaying ? "Pause" : "Play"}
+          aria-label={isPlaying ? "Pause" : "Play"}
+        >
+          {isPlaying ? (
+            <Pause size={18} fill="currentColor" />
+          ) : (
+            <Play size={18} fill="currentColor" />
+          )}
+        </button>
+
+        <TransportPreviewTrigger preview={nextPreview} preferredSide="top">
+          <button
+            type="button"
+            className="mp-ctrl-btn mp-transport-side"
+            disabled={!canNext}
+            onClick={onNext}
+            aria-label={mediaKind === "video" ? "Next video" : "Next track"}
+          >
+            <SkipForward size={18} fill="currentColor" />
+          </button>
+        </TransportPreviewTrigger>
+      </div>
+
+      {/* Separate Secondary Mode-Specific Control Row */}
+      <div className="mp-secondary-controls">
+        {/* Vertical Volume Hover (stays open smoothly when moving upward to drag slider) */}
+        <div
+          className="mp-vol-anchor"
+          onMouseEnter={openVolHover}
+          onMouseLeave={scheduleVolClose}
+        >
+          <button
+            type="button"
+            className={`mp-ctrl-btn ${muted || effectiveVol === 0 ? "muted" : ""}`}
+            onClick={onToggleMute}
+            title={muted || effectiveVol === 0 ? "Unmute" : `Mute (${volPct}%)`}
+            aria-label={muted ? "Unmute" : "Mute"}
+          >
+            {muted || effectiveVol === 0 ? (
+              <VolumeX size={16} />
+            ) : effectiveVol < 0.5 ? (
+              <Volume1 size={16} />
+            ) : (
+              <Volume2 size={16} />
+            )}
+          </button>
+          {(volOpen || volDragging) && (
+            <div
+              className="mp-vol-popover-vertical"
+              onMouseEnter={openVolHover}
+              onMouseLeave={scheduleVolClose}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="mp-vol-v-card">
+                <span className="mp-vol-pct">{volPct}%</span>
+                <div
+                  ref={volTrackRef}
+                  className="mp-vol-v-track"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Mini player volume"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={volPct}
+                  onPointerDown={handleVolPointerDown}
+                  onPointerMove={handleVolPointerMove}
+                  onPointerUp={handleVolPointerUp}
+                  onPointerCancel={handleVolPointerUp}
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const step = e.deltaY < 0 ? 0.05 : -0.05;
+                    onChangeVolume(Math.max(0, Math.min(1, +(effectiveVol + step).toFixed(2))));
+                  }}
+                >
+                  <div className="mp-vol-v-rail">
+                    <div className="mp-vol-v-fill" style={{ height: `${volPct}%` }} />
+                    <div className="mp-vol-v-thumb" style={{ bottom: `calc(${volPct}% - 6px)` }} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {mediaKind === "music" ? (
+          <>
+            <button
+              type="button"
+              className={`mp-ctrl-btn ${shuffle ? "active" : ""}`}
+              onClick={onToggleShuffle}
+              title={shuffle ? "Shuffle: On" : "Shuffle: Off"}
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
+            >
+              <Shuffle size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`mp-ctrl-btn ${repeatMode !== "off" ? "active" : ""}`}
+              onClick={onCycleRepeat}
+              title={
+                repeatMode === "one"
+                  ? "Repeat: One"
+                  : repeatMode === "all"
+                    ? "Repeat: All"
+                    : "Repeat: Off"
+              }
+              aria-label="Repeat mode"
+            >
+              {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={15} />}
+            </button>
+
+            {onOpenLyrics && (
+              <button
+                type="button"
+                className="mp-ctrl-btn"
+                onClick={onOpenLyrics}
+                title="Lyrics View"
+                aria-label="Lyrics View"
+              >
+                <Mic2 size={15} />
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            {/* Subtitles */}
+            <div className="mp-subs-anchor">
+              <button
+                type="button"
+                className={`mp-ctrl-btn ${activeSubId ? "active" : ""}`}
+                disabled={subtitles.length === 0}
+                onClick={() => {
+                  if (subtitles.length <= 1 && onSelectSubtitle) {
+                    onSelectSubtitle(activeSubId ? null : subtitles[0]?.id || null);
+                  } else {
+                    setSubsOpen((o) => !o);
+                    setSpeedOpen(false);
+                  }
+                }}
+                title={
+                  subtitles.length === 0
+                    ? "No subtitles available"
+                    : activeSubId
+                      ? "Subtitles: On"
+                      : "Subtitles: Off"
+                }
+                aria-label="Subtitles"
+              >
+                <Captions size={16} />
+              </button>
+              {subsOpen && subtitles.length > 0 && (
+                <div className="mp-menu-popover">
+                  <button
+                    type="button"
+                    className={`mp-menu-item ${!activeSubId ? "active" : ""}`}
+                    onClick={() => {
+                      onSelectSubtitle?.(null);
+                      setSubsOpen(false);
+                    }}
+                  >
+                    <span>Off</span>
+                    {!activeSubId && <Check size={12} />}
+                  </button>
+                  {subtitles.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={`mp-menu-item ${activeSubId === s.id ? "active" : ""}`}
+                      onClick={() => {
+                        onSelectSubtitle?.(s.id);
+                        setSubsOpen(false);
+                      }}
+                    >
+                      <span className="truncate-text">{s.label || s.language}</span>
+                      {activeSubId === s.id && <Check size={12} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Playback Speed */}
+            <div className="mp-speed-anchor">
+              <button
+                type="button"
+                className={`mp-ctrl-btn mp-speed-btn ${playbackRate !== 1 ? "active" : ""}`}
+                onClick={() => {
+                  setSpeedOpen((o) => !o);
+                  setSubsOpen(false);
+                }}
+                title={`Playback speed: ${playbackRate}x`}
+                aria-label="Playback speed"
+              >
+                <span>{playbackRate}x</span>
+              </button>
+              {speedOpen && (
+                <div className="mp-menu-popover">
+                  {SPEED_OPTIONS.map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      className={`mp-menu-item ${playbackRate === sp ? "active" : ""}`}
+                      onClick={() => {
+                        onChangeSpeed?.(sp);
+                        setSpeedOpen(false);
+                      }}
+                    >
+                      <span>{sp}x</span>
+                      {playbackRate === sp && <Check size={12} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {onFullscreenVideo && (
+              <button
+                type="button"
+                className="mp-ctrl-btn"
+                onClick={onFullscreenVideo}
+                title="Fullscreen Video"
+                aria-label="Fullscreen Video"
+              >
+                <Expand size={15} />
+              </button>
+            )}
+          </>
+        )}
+
+        {/* Expand to Main & Always on Top Toggle */}
+        <button
+          type="button"
+          className="mp-ctrl-btn"
+          onClick={onExpandToMain}
+          title="Open in Main Player"
+          aria-label="Open in Main Player"
+        >
+          <Maximize2 size={15} />
+        </button>
+
+        <button
+          type="button"
+          className={`mp-ctrl-btn ${alwaysOnTop ? "active" : ""}`}
+          onClick={onToggleAlwaysOnTop}
+          title={alwaysOnTop ? "Always on Top: On" : "Always on Top: Off"}
+          aria-label={alwaysOnTop ? "Disable Always on Top" : "Enable Always on Top"}
+          aria-pressed={alwaysOnTop}
+        >
+          {alwaysOnTop ? <Pin size={15} /> : <PinOff size={15} />}
+        </button>
       </div>
 
       {/* Bottom-Right Diagonal Resize Grip */}

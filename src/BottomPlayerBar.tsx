@@ -52,6 +52,7 @@ interface BottomPlayerBarProps {
   volume: number;
   muted: boolean;
   isFullscreen: boolean;
+  getVideoElement?: () => HTMLVideoElement | null;
   onOpenActiveMedia: () => void;
   onPrev: () => void;
   onTogglePlayPause: () => void;
@@ -96,6 +97,7 @@ export function BottomPlayerBar({
   volume,
   muted,
   isFullscreen,
+  getVideoElement,
   onOpenActiveMedia,
   onPrev,
   onTogglePlayPause,
@@ -115,7 +117,93 @@ export function BottomPlayerBar({
   formatTime,
 }: BottomPlayerBarProps) {
   const [outputOpen, setOutputOpen] = useState(false);
+  const [liveFrameReady, setLiveFrameReady] = useState(false);
+  const liveFrameReadyRef = useRef(false);
   const outputRef = useRef<HTMLDivElement | null>(null);
+  const thumbCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    liveFrameReadyRef.current = false;
+    setLiveFrameReady(false);
+  }, [hasMedia, mediaKind, title]);
+
+  useEffect(() => {
+    if (!hasMedia || mediaKind !== "video" || !getVideoElement) return;
+    let cancelled = false;
+    let rafId = 0;
+    let lastDrawMs = 0;
+
+    const paintOnce = () => {
+      const vid = getVideoElement();
+      const canvas = thumbCanvasRef.current;
+      if (!vid || !canvas || vid.videoWidth <= 0 || vid.videoHeight <= 0 || vid.readyState < 2) {
+        return false;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, cw, ch);
+      const scale = Math.min(cw / vid.videoWidth, ch / vid.videoHeight);
+      const dw = vid.videoWidth * scale;
+      const dh = vid.videoHeight * scale;
+      const dx = (cw - dw) / 2;
+      const dy = (ch - dh) / 2;
+      try {
+        ctx.drawImage(vid, dx, dy, dw, dh);
+        if (!liveFrameReadyRef.current) {
+          liveFrameReadyRef.current = true;
+          setLiveFrameReady(true);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const tick = (ts: number) => {
+      if (cancelled) return;
+      if (!liveFrameReadyRef.current || ts - lastDrawMs >= 38) {
+        if (paintOnce()) lastDrawMs = ts;
+      }
+      if (isPlaying || !liveFrameReadyRef.current) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    paintOnce();
+    if (isPlaying || !liveFrameReadyRef.current) {
+      rafId = window.requestAnimationFrame(tick);
+    }
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [hasMedia, mediaKind, isPlaying, title, getVideoElement]);
+
+  useEffect(() => {
+    if (!hasMedia || mediaKind !== "video" || isPlaying || !getVideoElement) return;
+    const vid = getVideoElement();
+    const canvas = thumbCanvasRef.current;
+    if (!vid || !canvas || vid.videoWidth <= 0 || vid.videoHeight <= 0 || vid.readyState < 2) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, cw, ch);
+    const scale = Math.min(cw / vid.videoWidth, ch / vid.videoHeight);
+    const dw = vid.videoWidth * scale;
+    const dh = vid.videoHeight * scale;
+    try {
+      ctx.drawImage(vid, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+      if (!liveFrameReadyRef.current) {
+        liveFrameReadyRef.current = true;
+        setLiveFrameReady(true);
+      }
+    } catch { /* ignore */ }
+  }, [hasMedia, mediaKind, isPlaying, currentTime, getVideoElement]);
 
   useEffect(() => {
     if (!outputOpen) return;
@@ -147,12 +235,23 @@ export function BottomPlayerBar({
           title={hasMedia ? `Show ${title}` : "No active media"}
         >
           <div className={`bp-thumb ${isMusicBar || mediaKind === "audio" ? "audio" : "video"}`}>
-            {artworkUrl ? (
-              <img src={artworkUrl} alt="" className="bp-thumb-img" />
-            ) : mediaKind === "video" && !isMusicBar ? (
-              <Film size={17} />
-            ) : (
-              <Music size={17} />
+            {hasMedia && mediaKind === "video" && (
+              <canvas
+                ref={thumbCanvasRef}
+                width={116}
+                height={76}
+                className={`bp-thumb-canvas ${liveFrameReady ? "visible" : ""}`}
+                aria-hidden={!liveFrameReady}
+              />
+            )}
+            {(!hasMedia || mediaKind !== "video" || !liveFrameReady) && (
+              artworkUrl ? (
+                <img src={artworkUrl} alt="" className="bp-thumb-img" />
+              ) : mediaKind === "video" && !isMusicBar ? (
+                <Film size={17} />
+              ) : (
+                <Music size={17} />
+              )
             )}
           </div>
           <div className="mini-info">
@@ -161,7 +260,7 @@ export function BottomPlayerBar({
               <div className="bp-artist">{artist}</div>
             )}
             <div className="mini-sub">
-              {hasMedia ? subtitle : "Double-click any media item to play"}
+              {hasMedia ? subtitle : "Select any media item to play"}
             </div>
           </div>
         </button>

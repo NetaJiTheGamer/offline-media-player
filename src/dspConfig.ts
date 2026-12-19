@@ -1,6 +1,60 @@
 export type EqMode = "graphic31" | "graphic10" | "parametric" | "autoeq";
 export type ParametricFilterType = "lowshelf" | "peaking" | "highshelf";
 export type VocalControlMode = "off" | "boost" | "karaoke";
+export type Spatial8DLayerId = "top" | "middle" | "down";
+
+export interface Spatial8DLayerConfig {
+  enabled: boolean;
+  distance: number; // 0 - 300 (%)
+  eqLowDb: number;  // -12 to +12 dB
+  eqMidDb: number;  // -12 to +12 dB
+  eqHighDb: number; // -12 to +12 dB
+}
+
+export type Spatial8DLayersConfig = Record<Spatial8DLayerId, Spatial8DLayerConfig>;
+
+export function createDefaultSpatial8DLayers(middleDistance = 45): Spatial8DLayersConfig {
+  return {
+    top: { enabled: false, distance: 120, eqLowDb: -2, eqMidDb: 1, eqHighDb: 3 },
+    middle: { enabled: true, distance: middleDistance, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0 },
+    down: { enabled: false, distance: 105, eqLowDb: 3, eqMidDb: 0, eqHighDb: -3 },
+  };
+}
+
+export function normalizeSpatial8DLayers(
+  raw?: Partial<Record<Spatial8DLayerId, Partial<Spatial8DLayerConfig>>>,
+  fallbackMiddleDistance = 45
+): Spatial8DLayersConfig {
+  const def = createDefaultSpatial8DLayers(fallbackMiddleDistance);
+  const clampDist = (v: unknown, d: number) =>
+    Math.max(0, Math.min(300, typeof v === "number" && Number.isFinite(v) ? v : d));
+  const clampEq = (v: unknown, d: number) =>
+    Math.max(-12, Math.min(12, typeof v === "number" && Number.isFinite(v) ? v : d));
+
+  return {
+    top: {
+      enabled: typeof raw?.top?.enabled === "boolean" ? raw.top.enabled : def.top.enabled,
+      distance: clampDist(raw?.top?.distance, def.top.distance),
+      eqLowDb: clampEq(raw?.top?.eqLowDb, def.top.eqLowDb),
+      eqMidDb: clampEq(raw?.top?.eqMidDb, def.top.eqMidDb),
+      eqHighDb: clampEq(raw?.top?.eqHighDb, def.top.eqHighDb),
+    },
+    middle: {
+      enabled: typeof raw?.middle?.enabled === "boolean" ? raw.middle.enabled : def.middle.enabled,
+      distance: clampDist(raw?.middle?.distance, def.middle.distance),
+      eqLowDb: clampEq(raw?.middle?.eqLowDb, def.middle.eqLowDb),
+      eqMidDb: clampEq(raw?.middle?.eqMidDb, def.middle.eqMidDb),
+      eqHighDb: clampEq(raw?.middle?.eqHighDb, def.middle.eqHighDb),
+    },
+    down: {
+      enabled: typeof raw?.down?.enabled === "boolean" ? raw.down.enabled : def.down.enabled,
+      distance: clampDist(raw?.down?.distance, def.down.distance),
+      eqLowDb: clampEq(raw?.down?.eqLowDb, def.down.eqLowDb),
+      eqMidDb: clampEq(raw?.down?.eqMidDb, def.down.eqMidDb),
+      eqHighDb: clampEq(raw?.down?.eqHighDb, def.down.eqHighDb),
+    },
+  };
+}
 
 export interface ParametricBand {
   id: string;

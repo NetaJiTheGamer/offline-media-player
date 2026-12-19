@@ -397,7 +397,7 @@ export function MusicPlaylistView({
     return playContextMatches || tracks.some((t) => t.path === activeTrack.path);
   }, [isPlaying, activeTrack, playContextMatches, tracks]);
 
-  const heroRgb = heroColors?.primaryRgb || "22, 92, 108";
+  const heroRgb = heroColors ? "38, 38, 38" : "24, 24, 24";
   const heroStyle = {
     "--pl-hero-rgb": heroRgb,
   } as CSSProperties;

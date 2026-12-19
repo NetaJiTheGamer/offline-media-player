@@ -10,8 +10,12 @@ import {
 } from "lucide-react";
 import {
   DspProfileSettings,
+  Spatial8DLayerId,
+  Spatial8DLayersConfig,
+  createDefaultSpatial8DLayers,
   getActiveEqStages,
   getActiveEnhancementStages,
+  normalizeSpatial8DLayers,
 } from "./dspConfig";
 import {
   CustomCubeLut,
@@ -76,11 +80,13 @@ export interface AudioEngineConfig {
   spatial8D?: boolean;
   spatial8DSpeed?: number;
   spatial8DDistance?: number;
+  spatial8DLayers?: Spatial8DLayersConfig;
   preampBoost?: number;
   loudnessLinearGain?: number;
   sinkId?: string;
   audioDelayMs?: number;
   dsp?: DspProfileSettings;
+  visualizerActive?: boolean;
 }
 export interface VideoPlayerHandle {
   play: () => void;
@@ -96,6 +102,7 @@ export interface VideoPlayerHandle {
   getMediaDimensions?: () => { width: number; height: number; duration: number };
   getCurrentTime?: () => number;
   getAnalyser?: () => AnalyserNode | null;
+  getVideoElement?: () => HTMLVideoElement | null;
 }
 
 interface IgneelVideoPlayerProps {
@@ -179,6 +186,12 @@ interface IgneelVideoPlayerProps {
   subtitleSyncStepMs?: number;
   enableTimelineHoverPreview?: boolean;
   videoHardwareDecoding?: boolean;
+  videoBlurBgEnabled?: boolean;
+  videoBlurIntensity?: number;
+  videoBlurDarkness?: number;
+  videoAmbientGlow?: boolean;
+  onToggleVideoBlurBg?: (enabled: boolean) => void;
+  onToggleVideoAmbientGlow?: (enabled: boolean) => void;
   windowAlwaysOnTop?: boolean;
   onToggleWindowAlwaysOnTop?: () => void;
   nextVideoTitle?: string;
@@ -215,21 +228,104 @@ interface AudioPipeline {
   limiter: DynamicsCompressorNode;
   softClipper: WaveShaperNode;
   delayNode: DelayNode;
-  panner: StereoPannerNode;
-  lfo: OscillatorNode;
-  lfoGain: GainNode;
+  spatial8DLayers: Record<Spatial8DLayerId, Spatial8DLayerNodeGroup>;
+  spatial8DActive: boolean;
+  spatial8DSpeedHz: number;
+  spatial8DLayerState: Spatial8DLayersConfig;
+  mediaEl: HTMLMediaElement;
+  orbitPhaseRad: number;
+  lastOrbitMs: number;
   spatialDryGain: GainNode;
   spatialWetGain: GainNode;
-  airFilter: BiquadFilterNode;
   roomDelay: DelayNode;
   roomWet: GainNode;
-  distanceGain: GainNode;
   analyser: AnalyserNode;
   lastSinkId?: string;
 }
 
+interface Spatial8DLayerNodeGroup {
+  airFilter: BiquadFilterNode;
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  panner: PannerNode;
+  mixGain: GainNode;
+}
+
 const audioPipelines = new WeakMap<HTMLMediaElement, AudioPipeline>();
+const active8DPipelines = new Set<AudioPipeline>();
+let orbit8DRafId = 0;
 let softClipCurveCache: Float32Array<ArrayBuffer> | null = null;
+
+function setPannerPosition3D(panner: PannerNode, ctx: AudioContext, x: number, y: number, z: number) {
+  const now = ctx.currentTime;
+  if (panner.positionX && typeof panner.positionX.setValueAtTime === "function") {
+    panner.positionX.setValueAtTime(x, now);
+    panner.positionY.setValueAtTime(y, now);
+    panner.positionZ.setValueAtTime(z, now);
+  } else {
+    panner.setPosition(x, y, z);
+  }
+}
+
+const LAYER_PHASE_OFFSET: Record<Spatial8DLayerId, number> = {
+  middle: 0,
+  top: (Math.PI * 2) / 3,
+  down: (Math.PI * 4) / 3,
+};
+
+const LAYER_ELEVATION_RATIO: Record<Spatial8DLayerId, number> = {
+  top: 0.78,
+  middle: 0,
+  down: -0.78,
+};
+
+function update8DOrbitFrame(nowMs: number) {
+  const toRemove: AudioPipeline[] = [];
+  active8DPipelines.forEach((pipe) => {
+    if (!pipe.spatial8DActive || !pipe.ctx || pipe.ctx.state === "closed") {
+      toRemove.push(pipe);
+      return;
+    }
+    const prevMs = pipe.lastOrbitMs || nowMs;
+    const dtSec = Math.min(0.1, Math.max(0, (nowMs - prevMs) / 1000));
+    pipe.lastOrbitMs = nowMs;
+    if (pipe.mediaEl.paused || pipe.mediaEl.ended) {
+      return;
+    }
+    pipe.orbitPhaseRad =
+      (pipe.orbitPhaseRad + dtSec * Math.max(0.03, pipe.spatial8DSpeedHz) * Math.PI * 2) %
+      (Math.PI * 2);
+    const baseAngle = pipe.orbitPhaseRad;
+    (["top", "middle", "down"] as Spatial8DLayerId[]).forEach((layerId) => {
+      const cfg = pipe.spatial8DLayerState[layerId];
+      if (!cfg?.enabled) return;
+      const distFactor = Math.max(0, Math.min(3, cfg.distance / 100));
+      // 0% -> 0.45m (intimate), 100% -> 4.35m, 300% -> 12.15m (deep wide dome)
+      const radius = 0.45 + distFactor * 3.9;
+      const angle = baseAngle + LAYER_PHASE_OFFSET[layerId];
+      const horizRadius = layerId === "middle" ? radius : radius * 0.72;
+      const x = horizRadius * Math.sin(angle);
+      const z = -horizRadius * Math.cos(angle);
+      const y = radius * LAYER_ELEVATION_RATIO[layerId];
+      try {
+        setPannerPosition3D(pipe.spatial8DLayers[layerId].panner, pipe.ctx, x, y, z);
+      } catch { /* ignore */ }
+    });
+  });
+  toRemove.forEach((p) => active8DPipelines.delete(p));
+  if (active8DPipelines.size > 0) {
+    orbit8DRafId = requestAnimationFrame(update8DOrbitFrame);
+  } else {
+    orbit8DRafId = 0;
+  }
+}
+
+function sync8DRafLoop() {
+  if (active8DPipelines.size > 0 && !orbit8DRafId) {
+    orbit8DRafId = requestAnimationFrame(update8DOrbitFrame);
+  }
+}
 
 export function getMediaElementAnalyser(el: HTMLMediaElement | null): AnalyserNode | null {
   if (!el) return null;
@@ -258,7 +354,61 @@ function getTransparentSoftClipCurve(): Float32Array<ArrayBuffer> {
 export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEngineConfig) {
   if (!el) return;
   try {
+    const dsp = config.dsp;
+    const eqStages = dsp ? getActiveEqStages(dsp) : [];
+    const enhStages = dsp ? getActiveEnhancementStages(dsp) : [];
+    const hasNonZeroEq = dsp
+      ? eqStages.some((s) => Math.abs(s.gain) > 0.01)
+      : config.gains.some((g) => Math.abs(g) > 0.01);
+    const hasEnh = enhStages.length > 0;
+    const hasDspPreamp = Boolean(dsp?.enabled && Math.abs(dsp.preampDb || 0) > 0.05);
+    const hasBalance = Boolean(dsp?.enabled && Math.abs(dsp.balance || 0) > 0.01);
+    const hasMatrixFx = Boolean(
+      dsp?.enabled &&
+      ((dsp.crossfeedEnabled && dsp.crossfeedAmount > 0) ||
+        (dsp.spatialEnabled && dsp.spatialAmount > 0) ||
+        (dsp.vocalMode !== "off" && dsp.vocalAmount > 0))
+    );
+    const hasDynamics = Boolean(dsp?.enabled && (dsp.compressorEnabled || dsp.limiterEnabled));
+    const hasBoost = Math.abs((config.preampBoost ?? 1) - 1) > 0.01;
+    const hasNorm = Math.abs((config.loudnessLinearGain ?? 1) - 1) > 0.01;
+    const hasDelay = (config.audioDelayMs ?? 0) > 1;
+    const hasChannelMod = config.channelMode !== "stereo";
+    const resolved8DLayers = normalizeSpatial8DLayers(
+      config.spatial8DLayers,
+      config.spatial8DDistance ?? 45
+    );
+    const activeLayerIds = (["top", "middle", "down"] as Spatial8DLayerId[]).filter(
+      (id) => resolved8DLayers[id].enabled
+    );
+    const has8D = Boolean(config.spatial8D) && activeLayerIds.length > 0;
+
+    const needsDspGraph =
+      hasNonZeroEq ||
+      hasEnh ||
+      hasDspPreamp ||
+      hasBalance ||
+      hasMatrixFx ||
+      hasDynamics ||
+      hasBoost ||
+      hasNorm ||
+      hasDelay ||
+      hasChannelMod ||
+      has8D;
+
     let pipe = audioPipelines.get(el);
+    // Keep native OS/browser audio output untouched until DSP, boost, 8D, or visualizer is actually needed.
+    // Avoids WebAudio/AudioContext stalls on restricted/older audio drivers or devices without an active audio session.
+    if (!pipe && !needsDspGraph && !config.visualizerActive) {
+      const targetSinkDirect = config.sinkId ?? "";
+      const elWithSink = el as unknown as { setSinkId?: (id: string) => Promise<void>; __vmpLastSink?: string };
+      if (targetSinkDirect && elWithSink.__vmpLastSink !== targetSinkDirect && typeof elWithSink.setSinkId === "function") {
+        elWithSink.__vmpLastSink = targetSinkDirect;
+        elWithSink.setSinkId(targetSinkDirect).catch(() => { });
+      }
+      return;
+    }
+
     if (!pipe) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx({ latencyHint: "playback" });
@@ -346,30 +496,54 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       const delayNode = ctx.createDelay(2.5);
       delayNode.delayTime.value = 0;
 
-      // 8D Spatial Rotating Panner
-      const panner = ctx.createStereoPanner();
-      const lfo = ctx.createOscillator();
-      const lfoGain = ctx.createGain();
-      lfo.type = "sine";
-      lfo.frequency.value = 0.18;
-      lfoGain.gain.value = 0;
-      lfo.connect(lfoGain);
-      lfoGain.connect(panner.pan);
-      lfo.start();
+      // Multi-Layer 3D HRTF 8D Spatial Layers (Top / Middle / Down)
+      const create8DLayer = (layerId: Spatial8DLayerId): Spatial8DLayerNodeGroup => {
+        const airFilter = ctx.createBiquadFilter();
+        airFilter.type = "lowpass";
+        airFilter.frequency.value = 20000;
+        airFilter.Q.value = 0.7;
 
-      const airFilter = ctx.createBiquadFilter();
-      airFilter.type = "lowpass";
-      airFilter.frequency.value = 20000;
-      airFilter.Q.value = 0.7;
+        const eqLow = ctx.createBiquadFilter();
+        eqLow.type = "lowshelf";
+        eqLow.frequency.value = 140;
+        eqLow.gain.value = 0;
+
+        const eqMid = ctx.createBiquadFilter();
+        eqMid.type = "peaking";
+        eqMid.frequency.value = 1100;
+        eqMid.Q.value = 0.9;
+        eqMid.gain.value = 0;
+
+        const eqHigh = ctx.createBiquadFilter();
+        eqHigh.type = "highshelf";
+        eqHigh.frequency.value = 6000;
+        eqHigh.gain.value = 0;
+
+        const panner = ctx.createPanner();
+        panner.panningModel = "HRTF";
+        panner.distanceModel = "inverse";
+        panner.refDistance = 1.0;
+        panner.maxDistance = 28.0;
+        panner.rolloffFactor = 0.42;
+        setPannerPosition3D(panner, ctx, 0, LAYER_ELEVATION_RATIO[layerId] * 2, -2);
+
+        const mixGain = ctx.createGain();
+        mixGain.gain.value = 0;
+
+        return { airFilter, eqLow, eqMid, eqHigh, panner, mixGain };
+      };
+
+      const spatial8DLayers: Record<Spatial8DLayerId, Spatial8DLayerNodeGroup> = {
+        top: create8DLayer("top"),
+        middle: create8DLayer("middle"),
+        down: create8DLayer("down"),
+      };
 
       const roomDelay = ctx.createDelay(0.2);
-      roomDelay.delayTime.value = 0.018;
+      roomDelay.delayTime.value = 0.022;
 
       const roomWet = ctx.createGain();
       roomWet.gain.value = 0;
-
-      const distanceGain = ctx.createGain();
-      distanceGain.gain.value = 1;
 
       const pureBypassGain = ctx.createGain();
       pureBypassGain.gain.value = 1;
@@ -397,7 +571,7 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       source.connect(pureBypassGain);
       pureBypassGain.connect(fadeGain);
 
-      // Path 2: Full DSP chain with clean dry bypass around Dynamics & Spatial airFilter
+      // Path 2: Full DSP chain with clean dry bypass around Dynamics & 8D Spatial Layers
       merger.connect(preampGain);
       preampGain.connect(normGain);
 
@@ -409,15 +583,23 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       softClipper.connect(dynWetGain);
       dynWetGain.connect(delayNode);
 
-      delayNode.connect(panner);
-
-      panner.connect(spatialDryGain);
+      // Clean non-8D dry branch
+      delayNode.connect(spatialDryGain);
       spatialDryGain.connect(dspOutGain);
 
-      panner.connect(airFilter);
-      airFilter.connect(distanceGain);
-      distanceGain.connect(spatialWetGain);
-      airFilter.connect(roomDelay);
+      // 3 simultaneous 8D elevation branches (Top / Middle / Down)
+      (["top", "middle", "down"] as Spatial8DLayerId[]).forEach((layerId) => {
+        const layer = spatial8DLayers[layerId];
+        delayNode.connect(layer.airFilter);
+        layer.airFilter.connect(layer.eqLow);
+        layer.eqLow.connect(layer.eqMid);
+        layer.eqMid.connect(layer.eqHigh);
+        layer.eqHigh.connect(layer.panner);
+        layer.panner.connect(layer.mixGain);
+        layer.mixGain.connect(spatialWetGain);
+        layer.mixGain.connect(roomDelay);
+      });
+
       roomDelay.connect(roomWet);
       roomWet.connect(spatialWetGain);
       spatialWetGain.connect(dspOutGain);
@@ -429,48 +611,20 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
       pipe = {
         ctx, pureBypassGain, dspOutGain, filters, enhBass, enhWarmth, enhClarity, mixBus, splitter, merger,
         gainLtoL, gainRtoL, gainLtoR, gainRtoR, preampGain, normGain, fadeGain,
-        dynDryGain, dynWetGain, limiter, softClipper, delayNode, panner, lfo, lfoGain,
-        spatialDryGain, spatialWetGain, airFilter, roomDelay, roomWet, distanceGain, analyser,
+        dynDryGain, dynWetGain, limiter, softClipper, delayNode,
+        spatial8DLayers,
+        spatial8DActive: false,
+        spatial8DSpeedHz: 0.18,
+        spatial8DLayerState: createDefaultSpatial8DLayers(45),
+        mediaEl: el,
+        orbitPhaseRad: 0,
+        lastOrbitMs: 0,
+        spatialDryGain, spatialWetGain, roomDelay, roomWet, analyser,
       };
       audioPipelines.set(el, pipe);
     }
 
     if (pipe.ctx.state === "suspended") pipe.ctx.resume().catch(() => { });
-
-    const dsp = config.dsp;
-    const eqStages = dsp ? getActiveEqStages(dsp) : [];
-    const enhStages = dsp ? getActiveEnhancementStages(dsp) : [];
-    const hasNonZeroEq = dsp
-      ? eqStages.some((s) => Math.abs(s.gain) > 0.01)
-      : config.gains.some((g) => Math.abs(g) > 0.01);
-    const hasEnh = enhStages.length > 0;
-    const hasDspPreamp = Boolean(dsp?.enabled && Math.abs(dsp.preampDb || 0) > 0.05);
-    const hasBalance = Boolean(dsp?.enabled && Math.abs(dsp.balance || 0) > 0.01);
-    const hasMatrixFx = Boolean(
-      dsp?.enabled &&
-      ((dsp.crossfeedEnabled && dsp.crossfeedAmount > 0) ||
-        (dsp.spatialEnabled && dsp.spatialAmount > 0) ||
-        (dsp.vocalMode !== "off" && dsp.vocalAmount > 0))
-    );
-    const hasDynamics = Boolean(dsp?.enabled && (dsp.compressorEnabled || dsp.limiterEnabled));
-    const hasBoost = Math.abs((config.preampBoost ?? 1) - 1) > 0.01;
-    const hasNorm = Math.abs((config.loudnessLinearGain ?? 1) - 1) > 0.01;
-    const hasDelay = (config.audioDelayMs ?? 0) > 1;
-    const hasChannelMod = config.channelMode !== "stereo";
-    const has8D = Boolean(config.spatial8D);
-
-    const needsDspGraph =
-      hasNonZeroEq ||
-      hasEnh ||
-      hasDspPreamp ||
-      hasBalance ||
-      hasMatrixFx ||
-      hasDynamics ||
-      hasBoost ||
-      hasNorm ||
-      hasDelay ||
-      hasChannelMod ||
-      has8D;
 
     pipe.pureBypassGain.gain.value = needsDspGraph ? 0 : 1;
     pipe.dspOutGain.gain.value = needsDspGraph ? 1 : 0;
@@ -595,23 +749,48 @@ export function applyAudioPipeline(el: HTMLMediaElement | null, config: AudioEng
     pipe.gainLtoR.gain.value = lr * rightScale;
     pipe.gainRtoR.gain.value = rr * rightScale;
 
-    if (config.spatial8D) {
+    pipe.spatial8DLayerState = resolved8DLayers;
+    pipe.spatial8DSpeedHz = config.spatial8DSpeed ?? 0.18;
+    pipe.spatial8DActive = has8D;
+
+    if (has8D) {
       pipe.spatialDryGain.gain.value = 0;
       pipe.spatialWetGain.gain.value = 1;
-      const distNorm = Math.max(0, Math.min(1, (config.spatial8DDistance ?? 45) / 100));
-      pipe.lfo.frequency.value = config.spatial8DSpeed ?? 0.18;
-      pipe.lfoGain.gain.value = 0.65 + distNorm * 0.33;
-      pipe.airFilter.frequency.setTargetAtTime(20000 - distNorm * 13500, pipe.ctx.currentTime, 0.03);
-      pipe.roomDelay.delayTime.setTargetAtTime(0.01 + distNorm * 0.025, pipe.ctx.currentTime, 0.03);
-      pipe.roomWet.gain.setTargetAtTime(distNorm * 0.28, pipe.ctx.currentTime, 0.03);
-      pipe.distanceGain.gain.setTargetAtTime(1 - distNorm * 0.22, pipe.ctx.currentTime, 0.03);
+      const layerCount = activeLayerIds.length;
+      // Compensate multi-layer parallel summing + mild distance inverse falloff so stacking 1/2/3 layers never clips
+      const stackScale = 1.25 / Math.sqrt(layerCount);
+      let maxDistNorm = 0;
+
+      (["top", "middle", "down"] as Spatial8DLayerId[]).forEach((layerId) => {
+        const layerNode = pipe.spatial8DLayers[layerId];
+        const cfg = resolved8DLayers[layerId];
+        const distNorm = Math.max(0, Math.min(3, cfg.distance / 100));
+        if (cfg.enabled) {
+          maxDistNorm = Math.max(maxDistNorm, distNorm);
+        }
+        const farRatio = Math.min(1, distNorm / 3);
+        const targetAirHz = Math.max(4800, 20000 - farRatio * 14500);
+        layerNode.airFilter.frequency.setTargetAtTime(targetAirHz, pipe.ctx.currentTime, 0.03);
+        layerNode.eqLow.gain.setTargetAtTime(cfg.eqLowDb, pipe.ctx.currentTime, 0.03);
+        layerNode.eqMid.gain.setTargetAtTime(cfg.eqMidDb, pipe.ctx.currentTime, 0.03);
+        layerNode.eqHigh.gain.setTargetAtTime(cfg.eqHighDb, pipe.ctx.currentTime, 0.03);
+        layerNode.mixGain.gain.setTargetAtTime(cfg.enabled ? stackScale : 0, pipe.ctx.currentTime, 0.03);
+      });
+
+      const roomAmt = Math.min(0.42, maxDistNorm * 0.14);
+      pipe.roomDelay.delayTime.setTargetAtTime(0.012 + Math.min(1, maxDistNorm / 3) * 0.036, pipe.ctx.currentTime, 0.03);
+      pipe.roomWet.gain.setTargetAtTime(roomAmt, pipe.ctx.currentTime, 0.03);
+
+      active8DPipelines.add(pipe);
+      sync8DRafLoop();
     } else {
       pipe.spatialDryGain.gain.value = 1;
       pipe.spatialWetGain.gain.value = 0;
-      pipe.lfoGain.gain.value = 0;
-      pipe.panner.pan.value = 0;
       pipe.roomWet.gain.setTargetAtTime(0, pipe.ctx.currentTime, 0.03);
-      pipe.distanceGain.gain.setTargetAtTime(1, pipe.ctx.currentTime, 0.03);
+      (["top", "middle", "down"] as Spatial8DLayerId[]).forEach((layerId) => {
+        pipe.spatial8DLayers[layerId].mixGain.gain.setTargetAtTime(0, pipe.ctx.currentTime, 0.03);
+      });
+      active8DPipelines.delete(pipe);
     }
 
     const targetSink = config.sinkId ?? "";
@@ -695,6 +874,10 @@ export default function IgneelVideoPlayer({
   subtitleSyncStepMs = 100,
   enableTimelineHoverPreview = true,
   videoHardwareDecoding = true,
+  videoBlurBgEnabled = true,
+  videoAmbientGlow = false,
+  onToggleVideoBlurBg,
+  onToggleVideoAmbientGlow,
   windowAlwaysOnTop = false,
   onToggleWindowAlwaysOnTop,
   nextVideoTitle, nextEpisodeLabel, prevVideoPreview, nextVideoPreview, onVolumeSync,
@@ -733,6 +916,9 @@ export default function IgneelVideoPlayer({
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState(0);
   const [previewReady, setPreviewReady] = useState(false);
+  const [previewActivated, setPreviewActivated] = useState(false);
+  const [videoCorsDisabled, setVideoCorsDisabled] = useState(false);
+  const [videoLoadFailed, setVideoLoadFailed] = useState(false);
   const [seekFlash, setSeekFlash] = useState<{ id: number; fromPct: number; toPct: number; delta: number } | null>(null);
   const [bezel, setBezel] = useState<{ id: number; type: "play" | "pause" | "back" | "fwd" } | null>(null);
   const [statusOsd, setStatusOsd] = useState<{ id: number; text: string } | null>(null);
@@ -951,6 +1137,10 @@ export default function IgneelVideoPlayer({
   const progressWrapRef = useRef<HTMLDivElement | null>(null);
   const videoScrubbingRef = useRef(false);
   const lastVideoSeekAtRef = useRef(0);
+  const ambientSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastAmbientSampleAtRef = useRef(0);
+  const [bgFrameReady, setBgFrameReady] = useState(false);
+  const [ambientRgb, setAmbientRgb] = useState("0, 0, 0");
   const [isTimelineScrubbing, setIsTimelineScrubbing] = useState(false);
   const volumeGroupRef = useRef<HTMLDivElement | null>(null);
   const miniVolRef = useRef<HTMLDivElement | null>(null);
@@ -1005,7 +1195,112 @@ export default function IgneelVideoPlayer({
     setCanvasMenu(null);
     setIntroDismissed(false);
     setPreviewReady(false);
+    setPreviewActivated(false);
+    setVideoCorsDisabled(false);
+    setVideoLoadFailed(false);
+    setBgFrameReady(false);
+    setAmbientRgb("0, 0, 0");
   }, [src]);
+
+  const shouldSampleAmbient = useMemo(
+    () => videoAmbientGlow && !isMiniplayer && !isFullscreen && !loadingVideo,
+    [videoAmbientGlow, isMiniplayer, isFullscreen, loadingVideo]
+  );
+
+  const paintBackdropFrame = useCallback(
+    (forceAmbient = false) => {
+      const v = videoRef.current;
+      if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return;
+
+      if (shouldSampleAmbient) {
+        const now = performance.now();
+        if (forceAmbient || now - lastAmbientSampleAtRef.current >= 450) {
+          lastAmbientSampleAtRef.current = now;
+          if (!ambientSampleCanvasRef.current) {
+            const c = document.createElement("canvas");
+            c.width = 16;
+            c.height = 9;
+            ambientSampleCanvasRef.current = c;
+          }
+          const sc = ambientSampleCanvasRef.current;
+          const sctx = sc.getContext("2d", { willReadFrequently: true });
+          if (sctx) {
+            sctx.drawImage(v, 0, 0, 16, 9);
+            const data = sctx.getImageData(0, 0, 16, 9).data;
+            let rSum = 0;
+            let gSum = 0;
+            let bSum = 0;
+            let weightSum = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i];
+              const g = data[i + 1];
+              const b = data[i + 2];
+              const max = Math.max(r, g, b);
+              const min = Math.min(r, g, b);
+              if (max < 14 || min > 246) continue;
+              const satBoost = 1 + (max - min) / 140;
+              rSum += r * satBoost;
+              gSum += g * satBoost;
+              bSum += b * satBoost;
+              weightSum += satBoost;
+            }
+            if (weightSum > 0) {
+              const rAvg = Math.min(205, Math.round(rSum / weightSum));
+              const gAvg = Math.min(205, Math.round(gSum / weightSum));
+              const bAvg = Math.min(205, Math.round(bSum / weightSum));
+              setAmbientRgb(`${rAvg}, ${gAvg}, ${bAvg}`);
+              setBgFrameReady((prev) => (prev ? prev : true));
+            }
+          }
+        }
+      }
+    },
+    [shouldSampleAmbient]
+  );
+
+  useEffect(() => {
+    if (!shouldSampleAmbient) return;
+    paintBackdropFrame(true);
+    const v = videoRef.current;
+    if (!v || !playing || v.paused || v.ended) return;
+
+    let cancelled = false;
+    let rafId: number | null = null;
+    let vfcId: number | null = null;
+    const vExt = v as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+
+    const tick = () => {
+      if (cancelled) return;
+      paintBackdropFrame(false);
+      if (v.paused || v.ended) return;
+      if (typeof vExt.requestVideoFrameCallback === "function") {
+        vfcId = vExt.requestVideoFrameCallback(tick);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    if (typeof vExt.requestVideoFrameCallback === "function") {
+      vfcId = vExt.requestVideoFrameCallback(tick);
+    } else {
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    return () => {
+      cancelled = true;
+      if (vfcId !== null && typeof vExt.cancelVideoFrameCallback === "function") {
+        vExt.cancelVideoFrameCallback(vfcId);
+      }
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [shouldSampleAmbient, playing, src, paintBackdropFrame]);
+
+  useEffect(() => () => {
+    ambientSampleCanvasRef.current = null;
+  }, []);
 
   useEffect(() => {
     setAbLoop({ a: null, b: null });
@@ -1433,6 +1728,7 @@ export default function IgneelVideoPlayer({
       }),
       getCurrentTime: () => videoRef.current?.currentTime || 0,
       getAnalyser: () => getMediaElementAnalyser(videoRef.current),
+      getVideoElement: () => videoRef.current,
     };
     return () => {
       playerControlRef.current = null;
@@ -1752,6 +2048,9 @@ export default function IgneelVideoPlayer({
 
   const handleProgressHover = (e: React.MouseEvent<HTMLDivElement>) => {
     if (videoScrubbingRef.current) return;
+    if (enableTimelineHoverPreview && !previewActivated) {
+      setPreviewActivated(true);
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const rawX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
     setHoverX(Math.max(85, Math.min(rect.width - 85, rawX)));
@@ -1795,14 +2094,21 @@ export default function IgneelVideoPlayer({
 
   return (
     <div className={`igneel-player-wrapper ${isMiniplayer ? "is-miniplayer" : ""}`}>
-      {!loadingVideo && src && !isMiniplayer && (
+      {videoAmbientGlow && !isMiniplayer && !isFullscreen && !loadingVideo && (
+        <div
+          className={`ytp-ambient-halo ${shouldSampleAmbient && bgFrameReady ? "active" : ""}`}
+          style={{ ["--ytp-ambient-rgb" as string]: ambientRgb }}
+          aria-hidden="true"
+        />
+      )}
+      {!loadingVideo && src && !isMiniplayer && enableTimelineHoverPreview && previewActivated && (
         <video
           ref={previewVideoRef}
           src={src}
           muted
           playsInline
-          preload="auto"
-          crossOrigin="anonymous"
+          preload="metadata"
+          crossOrigin={videoCorsDisabled ? undefined : "anonymous"}
           className="ytp-hidden-preview-video"
           onLoadedData={drawPreviewFrame}
           onSeeked={drawPreviewFrame}
@@ -1811,7 +2117,7 @@ export default function IgneelVideoPlayer({
 
       <div
         ref={containerRef}
-        className={`ytp-container ${studioOpen && !isMiniplayer ? "studio-open" : ""} ${showControls || !playing ? "controls-visible" : "controls-hidden"}`}
+        className={`ytp-container ${isFullscreen ? "is-fullscreen" : ""} ${studioOpen && !isMiniplayer ? "studio-open" : ""} ${showControls || !playing ? "controls-visible" : "controls-hidden"}`}
         onMouseMove={wakeControls}
         onMouseLeave={() => { if (playing && !settingsOpen && !subsOpen && !bookmarksOpen && !toolsOpen && !studioOpen) setShowControls(false); }}
       >
@@ -1883,9 +2189,14 @@ export default function IgneelVideoPlayer({
               ? videoHardwareDecoding
                 ? `${rawTransform} translateZ(0)`
                 : rawTransform
-              : videoHardwareDecoding
-                ? "translateZ(0)"
-                : undefined;
+              : undefined;
+            const wantsCors =
+              !videoCorsDisabled &&
+              (shouldSampleAmbient ||
+                studioOpen ||
+                Boolean(audioConfig?.dsp?.enabled) ||
+                Boolean(audioConfig?.spatial8D) ||
+                Math.abs((audioConfig?.preampBoost ?? 1) - 1) > 0.01);
             const aspectBoxStyle: React.CSSProperties =
               aspectPreset === "16:9" || aspectPreset === "21:9" || aspectPreset === "2.39:1"
                 ? {
@@ -1926,12 +2237,12 @@ export default function IgneelVideoPlayer({
               >
                 <video
                   ref={videoRef}
-                  key={src}
+                  key={`${src}_${videoCorsDisabled ? "nocors" : "cors"}`}
                   src={src}
                   autoPlay
                   playsInline
                   preload="auto"
-                  crossOrigin="anonymous"
+                  crossOrigin={wantsCors ? "anonymous" : undefined}
                   className="ytp-video"
                   style={{
                     ...aspectBoxStyle,
@@ -1939,11 +2250,27 @@ export default function IgneelVideoPlayer({
                     transform: videoTransform,
                   }}
                   onMouseDown={handleVideoPanStart}
-                  onError={onPlaybackError}
-                  onCanPlay={() => {
-                    if (videoRef.current && videoRef.current.paused && playing) {
-                      videoRef.current.play().catch(() => { });
+                  onError={() => {
+                    if (wantsCors && !videoCorsDisabled) {
+                      setVideoCorsDisabled(true);
+                      return;
                     }
+                    setVideoLoadFailed(true);
+                    onPlaybackError();
+                  }}
+                  onCanPlay={() => {
+                    setVideoLoadFailed(false);
+                    const v = videoRef.current;
+                    if (v) {
+                      paintBackdropFrame(true);
+                      if (v.paused && playing) v.play().catch(() => { });
+                    }
+                  }}
+                  onLoadedData={() => {
+                    paintBackdropFrame(true);
+                  }}
+                  onResize={() => {
+                    paintBackdropFrame(true);
                   }}
                   onClick={() => {
                     if (suppressNextClickRef.current) {
@@ -1969,9 +2296,15 @@ export default function IgneelVideoPlayer({
                     else if (x > rect.width * 0.66) seekBy(seekStep);
                     else toggleFullscreen();
                   }}
-                  onPlay={() => { setPlaying(true); applyAudioPipeline(videoRef.current, audioConfig); syncPosition(); }}
+                  onPlay={() => { setPlaying(true); applyAudioPipeline(videoRef.current, audioConfig); syncPosition(); paintBackdropFrame(true); }}
                   onPause={() => { setPlaying(false); syncPosition(); }}
-                  onSeeked={() => { syncPosition(); refreshSubtitleLines(); }}
+                  onSeeked={() => { syncPosition(); refreshSubtitleLines(); paintBackdropFrame(true); }}
+                  onDurationChange={() => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    if (Number.isFinite(v.duration)) setDuration(v.duration);
+                    syncPosition();
+                  }}
                   onRateChange={syncPosition}
                   onTimeUpdate={() => {
                     const v = videoRef.current;
@@ -2036,6 +2369,29 @@ export default function IgneelVideoPlayer({
                     />
                   )}
                 </video>
+                {videoLoadFailed && !loadingVideo && (
+                  <div className="ytp-loading-overlay ytp-error-overlay">
+                    <span>Unable to play video stream natively on this device.</span>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVideoLoadFailed(false);
+                        setVideoCorsDisabled(true);
+                        const v = videoRef.current;
+                        if (v) {
+                          v.load();
+                          v.play().catch(() => { });
+                        } else {
+                          onPlaybackError();
+                        }
+                      }}
+                    >
+                      Retry Playback
+                    </button>
+                  </div>
+                )}
                 {studioSplitEnabled && !isMiniplayer && (
                   <>
                     <canvas
@@ -2151,6 +2507,21 @@ export default function IgneelVideoPlayer({
                 {activeChapter && <span className="ytp-top-chapter">• {activeChapter.title}</span>}
               </div>
 
+              {isFullscreen && (
+                <button
+                  type="button"
+                  className="ytp-fs-exit-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  title="Exit Fullscreen"
+                  aria-label="Exit Fullscreen"
+                >
+                  <X size={18} strokeWidth={2.2} />
+                </button>
+              )}
+
               {bezel && (
                 <div key={bezel.id} className={`ytp-bezel ${bezel.type === "back" ? "left" : bezel.type === "fwd" ? "right" : "center"}`}>
                   {bezel.type === "play" && <Play size={34} fill="currentColor" />}
@@ -2248,7 +2619,7 @@ export default function IgneelVideoPlayer({
                         style={{
                           fontFamily: subtitleStyle.fontFamily,
                           fontSize: `${Math.max(12, Math.round(baseFontSize * 0.85))}px`,
-                          color: "#fde047",
+                          color: "#d4d4d4",
                           textShadow: outlineShadow,
                           backgroundColor: boxBg,
                         }}
@@ -2960,7 +3331,7 @@ export default function IgneelVideoPlayer({
                                   <div className="ytp-inline-control">
                                     <div className="ytp-inline-label"><span>Text Color</span><strong>{subtitleStyle.textColor.toUpperCase()}</strong></div>
                                     <div className="ytp-color-row">
-                                      {["#ffffff", "#fde047", "#4ade80", "#38bdf8", "#f472b6"].map((hex) => (
+                                      {["#ffffff", "#e5e5e5", "#a3a3a3", "#ef4444", "#dc2626"].map((hex) => (
                                         <button
                                           type="button"
                                           key={hex}
@@ -3122,6 +3493,23 @@ export default function IgneelVideoPlayer({
                                       <input type="range" min={-180} max={180} value={videoEnhance.hue} onChange={(e) => onChangeVideoEnhance({ hue: Number(e.target.value) })} />
                                     </div>
                                   </div>
+                                )}
+                                {(onToggleVideoBlurBg || onToggleVideoAmbientGlow) && (
+                                  <>
+                                    <div className="ytp-menu-divider" />
+                                    {onToggleVideoBlurBg && (
+                                      <button type="button" className="ytp-menu-toggle" onClick={() => onToggleVideoBlurBg(!videoBlurBgEnabled)}>
+                                        <span className="ytp-nav-left"><Sparkles size={15} /> Blurred background fill</span>
+                                        <span className={`ytp-switch ${videoBlurBgEnabled ? "on" : ""}`} />
+                                      </button>
+                                    )}
+                                    {onToggleVideoAmbientGlow && (
+                                      <button type="button" className="ytp-menu-toggle" onClick={() => onToggleVideoAmbientGlow(!videoAmbientGlow)}>
+                                        <span className="ytp-nav-left"><Palette size={15} /> Ambient glow</span>
+                                        <span className={`ytp-switch ${videoAmbientGlow ? "on" : ""}`} />
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                                 <div className="ytp-menu-divider" />
                                 <button

@@ -13,6 +13,9 @@ export interface ThemeConfig {
   glassBlur: number;
   fontScale: number;
   glowIntensity?: number;
+  bgImage?: string;
+  bgImageOpacity?: number;
+  bgImageBlur?: number;
 }
 
 export interface CustomThemePreset {
@@ -29,338 +32,230 @@ export interface ThemePreset {
 }
 
 export const DEFAULT_THEME_CONFIG: ThemeConfig = {
-  presetId: "midnight",
+  presetId: "black-white",
   bg: "#000000",
-  sidebarBg: "#121212",
-  surface: "#181818",
-  surfaceHover: "#282828",
-  border: "#303030",
-  text: "#ffffff",
-  muted: "#b3b3b3",
-  videoAccent: "#1ed760",
-  musicAccent: "#1ed760",
+  sidebarBg: "#0d0d0d",
+  surface: "#161616",
+  surfaceHover: "#242424",
+  border: "#2a2a2a",
+  text: "#f4f4f4",
+  muted: "#a3a3a3",
+  videoAccent: "#ffffff",
+  musicAccent: "#ffffff",
   uiRadius: 10,
   glassBlur: 12,
   fontScale: 100,
-  glowIntensity: 40,
+  glowIntensity: 20,
+  bgImage: "",
+  bgImageOpacity: 32,
+  bgImageBlur: 4,
 };
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: "midnight",
-    name: "VMP Midnight (Spotify Dark)",
-    tagline: "Pure black canvas with dark charcoal panels & green accents",
+    id: "black-white",
+    name: "Black & White Studio",
+    tagline: "Pure black canvas with dark monochrome panels & crisp white accents",
     config: { ...DEFAULT_THEME_CONFIG },
-  },
-  {
-    id: "obsidian",
-    name: "OLED Obsidian",
-    tagline: "Pure pitch black with vivid glow",
-    config: {
-      presetId: "obsidian",
-      bg: "#000000",
-      sidebarBg: "#070709",
-      surface: "#111115",
-      surfaceHover: "#1c1c22",
-      border: "#24242d",
-      text: "#f8fafc",
-      muted: "#9ca3af",
-      videoAccent: "#ff2a55",
-      musicAccent: "#00e676",
-      uiRadius: 12,
-      glassBlur: 16,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "aurora",
-    name: "Aurora Slate",
-    tagline: "Deep oceanic navy & cyan-emerald",
-    config: {
-      presetId: "aurora",
-      bg: "#0b1120",
-      sidebarBg: "#0f172a",
-      surface: "#162033",
-      surfaceHover: "#1e293b",
-      border: "#293548",
-      text: "#f1f5f9",
-      muted: "#94a3b8",
-      videoAccent: "#38bdf8",
-      musicAccent: "#10b981",
-      uiRadius: 14,
-      glassBlur: 16,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "emerald-studio",
-    name: "Emerald Studio",
-    tagline: "Lush forest greens for music focus",
-    config: {
-      presetId: "emerald-studio",
-      bg: "#09120d",
-      sidebarBg: "#0d1812",
-      surface: "#13221a",
-      surfaceHover: "#1b3024",
-      border: "#264030",
-      text: "#ecfdf5",
-      muted: "#9ab8a6",
-      videoAccent: "#fb7185",
-      musicAccent: "#22c55e",
-      uiRadius: 14,
-      glassBlur: 14,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "crimson-noir",
-    name: "Viper Crimson",
-    tagline: "Bold theater charcoal & ruby tones",
-    config: {
-      presetId: "crimson-noir",
-      bg: "#120c0f",
-      sidebarBg: "#170f13",
-      surface: "#21161b",
-      surfaceHover: "#2e1f26",
-      border: "#3f2832",
-      text: "#fdf2f8",
-      muted: "#c4a3b0",
-      videoAccent: "#ff1f4b",
-      musicAccent: "#f43f5e",
-      uiRadius: 12,
-      glassBlur: 14,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "violet-synth",
-    name: "Synthwave Violet",
-    tagline: "Neon dusk purple & cyber teal",
-    config: {
-      presetId: "violet-synth",
-      bg: "#100b1d",
-      sidebarBg: "#150f26",
-      surface: "#1d1533",
-      surfaceHover: "#291e47",
-      border: "#392b5e",
-      text: "#f5f3ff",
-      muted: "#b5a6db",
-      videoAccent: "#ec4899",
-      musicAccent: "#a855f7",
-      uiRadius: 16,
-      glassBlur: 18,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "amber-cinema",
-    name: "Amber Lounge",
-    tagline: "Warm brass & studio gold warmth",
-    config: {
-      presetId: "amber-cinema",
-      bg: "#12100b",
-      sidebarBg: "#17140e",
-      surface: "#211d15",
-      surfaceHover: "#2d271c",
-      border: "#3e3526",
-      text: "#fefce8",
-      muted: "#c4b698",
-      videoAccent: "#f97316",
-      musicAccent: "#f59e0b",
-      uiRadius: 10,
-      glassBlur: 12,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "nord-frost",
-    name: "Nordic Frost",
-    tagline: "Crisp arctic slate & frost blue",
-    config: {
-      presetId: "nord-frost",
-      bg: "#151922",
-      sidebarBg: "#1a202c",
-      surface: "#222938",
-      surfaceHover: "#2c3547",
-      border: "#3b4559",
-      text: "#f1f5f9",
-      muted: "#a5b4c7",
-      videoAccent: "#60a5fa",
-      musicAccent: "#34d399",
-      uiRadius: 12,
-      glassBlur: 14,
-      fontScale: 100,
-    },
-  },
-  {
-    id: "viper-neon-green",
-    name: "Viper Neon Green",
-    tagline: "Radioactive neon lime-green & deep carbon matte",
-    config: {
-      presetId: "viper-neon-green",
-      bg: "#080d0a",
-      sidebarBg: "#0b120e",
-      surface: "#111c16",
-      surfaceHover: "#18281f",
-      border: "#20392b",
-      text: "#ecfdf5",
-      muted: "#86efac",
-      videoAccent: "#00ff7f",
-      musicAccent: "#10b981",
-      uiRadius: 12,
-      glassBlur: 14,
-      fontScale: 100,
-      glowIntensity: 80,
-    },
-  },
-  {
-    id: "crimson-red",
-    name: "Crimson Red",
-    tagline: "Pure cinema crimson & dark theater charcoal",
-    config: {
-      presetId: "crimson-red",
-      bg: "#10080a",
-      sidebarBg: "#160b0e",
-      surface: "#1f1014",
-      surfaceHover: "#2b161b",
-      border: "#442029",
-      text: "#fff1f2",
-      muted: "#fda4af",
-      videoAccent: "#ff1744",
-      musicAccent: "#ef4444",
-      uiRadius: 12,
-      glassBlur: 14,
-      fontScale: 100,
-      glowIntensity: 70,
-    },
-  },
-  {
-    id: "cyber-cyan",
-    name: "Cyber Cyan",
-    tagline: "Electric synth cyan on midnight steel",
-    config: {
-      presetId: "cyber-cyan",
-      bg: "#070f14",
-      sidebarBg: "#0a151c",
-      surface: "#0f202a",
-      surfaceHover: "#162d3a",
-      border: "#1f4052",
-      text: "#ecfeff",
-      muted: "#7dd3fc",
-      videoAccent: "#06b6d4",
-      musicAccent: "#22d3ee",
-      uiRadius: 12,
-      glassBlur: 16,
-      fontScale: 100,
-      glowIntensity: 78,
-    },
-  },
-  {
-    id: "electric-purple",
-    name: "Electric Purple",
-    tagline: "Ultraviolet studio glow & deep indigo",
-    config: {
-      presetId: "electric-purple",
-      bg: "#0c0716",
-      sidebarBg: "#110a20",
-      surface: "#18102d",
-      surfaceHover: "#231740",
-      border: "#34225e",
-      text: "#f5f3ff",
-      muted: "#c4b5fd",
-      videoAccent: "#a855f7",
-      musicAccent: "#c084fc",
-      uiRadius: 14,
-      glassBlur: 16,
-      fontScale: 100,
-      glowIntensity: 82,
-    },
-  },
-  {
-    id: "stealth-monochrome",
-    name: "Stealth Monochrome",
-    tagline: "Minimalist desaturated titanium & studio grey",
-    config: {
-      presetId: "stealth-monochrome",
-      bg: "#0e0e10",
-      sidebarBg: "#131316",
-      surface: "#1b1b1f",
-      surfaceHover: "#26262c",
-      border: "#33333b",
-      text: "#f4f4f5",
-      muted: "#a1a1aa",
-      videoAccent: "#e4e4e7",
-      musicAccent: "#d4d4d8",
-      uiRadius: 10,
-      glassBlur: 10,
-      fontScale: 100,
-      glowIntensity: 25,
-    },
   },
   {
     id: "oled-pure-black",
     name: "OLED Pure Black",
-    tagline: "True zero-nit #000000 canvas for OLED panels",
+    tagline: "Zero-nit #000000 canvas with deep matte ink cards & white highlights",
     config: {
+      ...DEFAULT_THEME_CONFIG,
       presetId: "oled-pure-black",
       bg: "#000000",
       sidebarBg: "#000000",
-      surface: "#0a0a0c",
-      surfaceHover: "#151519",
-      border: "#1f1f26",
-      text: "#ffffff",
-      muted: "#9ca3af",
-      videoAccent: "#ff0033",
-      musicAccent: "#1db954",
-      uiRadius: 12,
-      glassBlur: 12,
-      fontScale: 100,
-      glowIntensity: 65,
+      surface: "#0d0d0d",
+      surfaceHover: "#1a1a1a",
+      border: "#242424",
+      text: "#f5f5f5",
+      muted: "#a3a3a3",
+      videoAccent: "#ffffff",
+      musicAccent: "#ffffff",
+      glowIntensity: 18,
+    },
+  },
+  {
+    id: "crimson-noir",
+    name: "Crimson & Obsidian",
+    tagline: "Deep black studio surfaces lit by bold red accents",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "crimson-noir",
+      bg: "#000000",
+      sidebarBg: "#0c0c0c",
+      surface: "#151515",
+      surfaceHover: "#232323",
+      border: "#2b2b2b",
+      text: "#f5f5f5",
+      muted: "#a3a3a3",
+      videoAccent: "#ef4444",
+      musicAccent: "#ef4444",
+      glowIntensity: 26,
+    },
+  },
+  {
+    id: "redline-theater",
+    name: "Redline Cinema",
+    tagline: "Charcoal workspace with red video controls & crisp white music accents",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "redline-theater",
+      bg: "#080808",
+      sidebarBg: "#111111",
+      surface: "#181818",
+      surfaceHover: "#252525",
+      border: "#2e2e2e",
+      text: "#f5f5f5",
+      muted: "#a6a6a6",
+      videoAccent: "#dc2626",
+      musicAccent: "#ffffff",
+      glowIntensity: 22,
+    },
+  },
+  {
+    id: "velvet-ruby",
+    name: "Velvet Noir & Ruby",
+    tagline: "Dark neutral slate-charcoal with rich ruby red focus highlights",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "velvet-ruby",
+      bg: "#0e0e0e",
+      sidebarBg: "#141414",
+      surface: "#1c1c1c",
+      surfaceHover: "#292929",
+      border: "#323232",
+      text: "#f2f2f2",
+      muted: "#9e9e9e",
+      videoAccent: "#b91c1c",
+      musicAccent: "#ef4444",
+      glowIntensity: 20,
+    },
+  },
+  {
+    id: "stealth-monochrome",
+    name: "Graphite Monochrome",
+    tagline: "Soft charcoal panels with balanced neutral grey & off-white accents",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "stealth-monochrome",
+      bg: "#0a0a0a",
+      sidebarBg: "#121212",
+      surface: "#1a1a1a",
+      surfaceHover: "#262626",
+      border: "#303030",
+      text: "#f2f2f2",
+      muted: "#a3a3a3",
+      videoAccent: "#e5e5e5",
+      musicAccent: "#d4d4d4",
+      glassBlur: 10,
+      glowIntensity: 16,
+    },
+  },
+  {
+    id: "ash-silver",
+    name: "Ash & Silver",
+    tagline: "Lifted mid-dark grey studio contrast for reduced eye fatigue",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "ash-silver",
+      bg: "#161616",
+      sidebarBg: "#1e1e1e",
+      surface: "#262626",
+      surfaceHover: "#333333",
+      border: "#3c3c3c",
+      text: "#f4f4f4",
+      muted: "#b0b0b0",
+      videoAccent: "#f5f5f5",
+      musicAccent: "#e5e5e5",
+      glassBlur: 10,
+      glowIntensity: 14,
     },
   },
   {
     id: "light-mode",
-    name: "Light Mode",
-    tagline: "Bright daytime studio palette with crisp contrast",
+    name: "Soft Paper Light",
+    tagline: "Low-glare matte stone off-white with crisp ink black accents",
     config: {
+      ...DEFAULT_THEME_CONFIG,
       presetId: "light-mode",
-      bg: "#f4f5f7",
-      sidebarBg: "#ffffff",
-      surface: "#ffffff",
-      surfaceHover: "#e9ecf1",
-      border: "#d5dbe4",
-      text: "#0f172a",
-      muted: "#475569",
-      videoAccent: "#e11d48",
-      musicAccent: "#16a34a",
-      uiRadius: 12,
-      glassBlur: 12,
-      fontScale: 100,
-      glowIntensity: 30,
+      bg: "#e3e0da",
+      sidebarBg: "#eae7e1",
+      surface: "#f1efe9",
+      surfaceHover: "#d8d4cc",
+      border: "#c4bfb5",
+      text: "#161616",
+      muted: "#525252",
+      videoAccent: "#181818",
+      musicAccent: "#181818",
+      glassBlur: 10,
+      glowIntensity: 10,
+    },
+  },
+  {
+    id: "light-crimson",
+    name: "Soft Paper & Crimson",
+    tagline: "Comfortable warm matte paper with high-contrast red highlights",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "light-crimson",
+      bg: "#e6e3dd",
+      sidebarBg: "#eeebe5",
+      surface: "#f3f0ea",
+      surfaceHover: "#dcd8cf",
+      border: "#c7c2b8",
+      text: "#161616",
+      muted: "#545454",
+      videoAccent: "#dc2626",
+      musicAccent: "#dc2626",
+      glassBlur: 10,
+      glowIntensity: 12,
+    },
+  },
+  {
+    id: "light-alabaster",
+    name: "Cool Alabaster Light",
+    tagline: "Soft glare-free neutral light grey with sharp black & red controls",
+    config: {
+      ...DEFAULT_THEME_CONFIG,
+      presetId: "light-alabaster",
+      bg: "#dfdfdf",
+      sidebarBg: "#e8e8e8",
+      surface: "#efefef",
+      surfaceHover: "#d3d3d3",
+      border: "#bfbfbf",
+      text: "#141414",
+      muted: "#525252",
+      videoAccent: "#dc2626",
+      musicAccent: "#141414",
+      glassBlur: 10,
+      glowIntensity: 10,
     },
   },
 ];
 
 export const MUSIC_ACCENT_SWATCHES = [
-  "#1db954",
-  "#10b981",
-  "#06b6d4",
-  "#3b82f6",
-  "#a855f7",
-  "#ec4899",
-  "#f59e0b",
-  "#f43f5e",
+  "#ffffff",
+  "#e5e5e5",
+  "#a3a3a3",
+  "#525252",
+  "#181818",
+  "#ef4444",
+  "#dc2626",
+  "#b91c1c",
 ];
 
 export const VIDEO_ACCENT_SWATCHES = [
-  "#ff0033",
+  "#ffffff",
+  "#e5e5e5",
+  "#a3a3a3",
+  "#525252",
+  "#181818",
   "#ef4444",
-  "#f97316",
-  "#f59e0b",
-  "#ec4899",
-  "#8b5cf6",
-  "#38bdf8",
-  "#22c55e",
+  "#dc2626",
+  "#b91c1c",
 ];
 
 function parseHexRgb(hex: string): [number, number, number] | null {
@@ -382,7 +277,7 @@ function parseHexRgb(hex: string): [number, number, number] | null {
 export function hexToRgba(hex: string, alpha: number): string {
   const rgb = parseHexRgb(hex);
   if (!rgb) {
-    return `rgba(15, 15, 15, ${alpha})`;
+    return `rgba(18, 18, 18, ${alpha})`;
   }
   return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
 }
@@ -395,39 +290,102 @@ export function isLightHexColor(hex: string): boolean {
   return luma > 148;
 }
 
-export function getContrastTextHex(bgHex: string): "#0b0f17" | "#ffffff" {
-  return isLightHexColor(bgHex) ? "#0b0f17" : "#ffffff";
+export function getContrastTextHex(bgHex: string): "#121212" | "#ffffff" {
+  return isLightHexColor(bgHex) ? "#121212" : "#ffffff";
+}
+
+function isAllowedPaletteHex(hex?: string | null): boolean {
+  if (!hex) return false;
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return false;
+  const [r, g, b] = rgb;
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  // Black, white, and any neutral grey/stone shade between them
+  if (spread <= 16) return true;
+  // Crisp Red shades (dark crimson to bright red)
+  if (r >= 95 && r - g >= 35 && r - b >= 35 && Math.abs(g - b) <= 45) return true;
+  return false;
 }
 
 export function normalizeThemeConfig(raw?: Partial<ThemeConfig> | null): ThemeConfig {
-  const migratedRaw =
-    raw &&
-    raw.presetId === "midnight" &&
-    (raw.bg === "#0f0f0f" || raw.sidebarBg === "#111111")
-      ? {
-          ...DEFAULT_THEME_CONFIG,
-          fontScale: raw.fontScale ?? DEFAULT_THEME_CONFIG.fontScale,
-        }
-      : raw || {};
+  const matchedPreset = raw?.presetId ? THEME_PRESETS.find((p) => p.id === raw.presetId) : undefined;
+  const base = matchedPreset?.config || DEFAULT_THEME_CONFIG;
+  const rawMerged = { ...base, ...(raw || {}) };
+
+  // Smoothly upgrade old harsh #f5f5f5/#ffffff light-mode defaults to comfortable soft paper tones
+  const isLegacyHarshLight =
+    rawMerged.presetId === "light-mode" &&
+    raw?.bg?.toLowerCase() === "#f5f5f5" &&
+    raw?.surface?.toLowerCase() === "#ffffff";
+
+  const keepBg = isLegacyHarshLight
+    ? base.bg
+    : isAllowedPaletteHex(rawMerged.bg)
+      ? rawMerged.bg
+      : base.bg;
+  const keepSidebar = isLegacyHarshLight
+    ? base.sidebarBg
+    : isAllowedPaletteHex(rawMerged.sidebarBg)
+      ? rawMerged.sidebarBg
+      : base.sidebarBg;
+  const keepSurface = isLegacyHarshLight
+    ? base.surface
+    : isAllowedPaletteHex(rawMerged.surface)
+      ? rawMerged.surface
+      : base.surface;
+  const keepHover = isLegacyHarshLight
+    ? base.surfaceHover
+    : isAllowedPaletteHex(rawMerged.surfaceHover)
+      ? rawMerged.surfaceHover
+      : base.surfaceHover;
+  const keepBorder = isLegacyHarshLight
+    ? base.border
+    : isAllowedPaletteHex(rawMerged.border)
+      ? rawMerged.border
+      : base.border;
+  const keepText = isAllowedPaletteHex(rawMerged.text) ? rawMerged.text : base.text;
+  const keepMuted = isAllowedPaletteHex(rawMerged.muted) ? rawMerged.muted : base.muted;
+  const keepVideoAccent = isAllowedPaletteHex(rawMerged.videoAccent) ? rawMerged.videoAccent : base.videoAccent;
+  const keepMusicAccent = isAllowedPaletteHex(rawMerged.musicAccent) ? rawMerged.musicAccent : base.musicAccent;
+  const validPreset =
+    matchedPreset || rawMerged.presetId === "custom" ? rawMerged.presetId : base.presetId;
+
   return {
-    ...DEFAULT_THEME_CONFIG,
-    ...migratedRaw,
+    presetId: validPreset,
+    bg: keepBg,
+    sidebarBg: keepSidebar,
+    surface: keepSurface,
+    surfaceHover: keepHover,
+    border: keepBorder,
+    text: keepText,
+    muted: keepMuted,
+    videoAccent: keepVideoAccent,
+    musicAccent: keepMusicAccent,
     uiRadius:
-      typeof migratedRaw?.uiRadius === "number" && Number.isFinite(migratedRaw.uiRadius)
-        ? Math.min(22, Math.max(4, migratedRaw.uiRadius))
+      typeof raw?.uiRadius === "number" && Number.isFinite(raw.uiRadius)
+        ? Math.min(22, Math.max(4, raw.uiRadius))
         : DEFAULT_THEME_CONFIG.uiRadius,
     glassBlur:
-      typeof migratedRaw?.glassBlur === "number" && Number.isFinite(migratedRaw.glassBlur)
-        ? Math.min(24, Math.max(0, migratedRaw.glassBlur))
+      typeof raw?.glassBlur === "number" && Number.isFinite(raw.glassBlur)
+        ? Math.min(24, Math.max(0, raw.glassBlur))
         : DEFAULT_THEME_CONFIG.glassBlur,
     fontScale:
-      typeof migratedRaw?.fontScale === "number" && Number.isFinite(migratedRaw.fontScale)
-        ? Math.min(115, Math.max(90, migratedRaw.fontScale))
+      typeof raw?.fontScale === "number" && Number.isFinite(raw.fontScale)
+        ? Math.min(115, Math.max(90, raw.fontScale))
         : DEFAULT_THEME_CONFIG.fontScale,
     glowIntensity:
-      typeof migratedRaw?.glowIntensity === "number" && Number.isFinite(migratedRaw.glowIntensity)
-        ? Math.min(200, Math.max(0, migratedRaw.glowIntensity))
-        : DEFAULT_THEME_CONFIG.glowIntensity ?? 40,
+      typeof raw?.glowIntensity === "number" && Number.isFinite(raw.glowIntensity)
+        ? Math.min(200, Math.max(0, raw.glowIntensity))
+        : DEFAULT_THEME_CONFIG.glowIntensity ?? 20,
+    bgImage: typeof raw?.bgImage === "string" ? raw.bgImage : "",
+    bgImageOpacity:
+      typeof raw?.bgImageOpacity === "number" && Number.isFinite(raw.bgImageOpacity)
+        ? Math.min(90, Math.max(5, raw.bgImageOpacity))
+        : DEFAULT_THEME_CONFIG.bgImageOpacity ?? 32,
+    bgImageBlur:
+      typeof raw?.bgImageBlur === "number" && Number.isFinite(raw.bgImageBlur)
+        ? Math.min(24, Math.max(0, raw.bgImageBlur))
+        : DEFAULT_THEME_CONFIG.bgImageBlur ?? 4,
   };
 }
 
@@ -435,11 +393,12 @@ export function applyThemeVariables(rawTheme?: Partial<ThemeConfig> | null): voi
   if (typeof document === "undefined") return;
   const t = normalizeThemeConfig(rawTheme);
   const root = document.documentElement;
-  const isLight = t.presetId === "light-mode" || isLightHexColor(t.bg);
+  const isLight =
+    t.presetId.startsWith("light-") || isLightHexColor(t.bg);
   const videoContrast = getContrastTextHex(t.videoAccent);
   const musicContrast = getContrastTextHex(t.musicAccent);
 
-  // Core theme tokens (preserved for compatibility)
+  // Core theme tokens (strictly Black / Soft White / Grey shades / Red)
   root.style.setProperty("--bg", t.bg);
   root.style.setProperty("--sidebar-bg", t.sidebarBg);
   root.style.setProperty("--panel-bg", t.sidebarBg);
@@ -450,40 +409,56 @@ export function applyThemeVariables(rawTheme?: Partial<ThemeConfig> | null): voi
   root.style.setProperty("--muted", t.muted);
   root.style.setProperty("--yt-red", t.videoAccent);
   root.style.setProperty("--sp-green", t.musicAccent);
+  root.style.setProperty("--star-gold", isLight ? "#181818" : "#e5e5e5");
   root.style.setProperty("--topbar-bg", t.bg);
   root.style.setProperty("--playerbar-bg", t.bg);
   root.style.setProperty("--ui-radius", `${t.uiRadius}px`);
   root.style.setProperty("--glass-blur", `${t.glassBlur}px`);
   root.style.setProperty("--ui-scale", `${t.fontScale}%`);
-  root.style.setProperty("--glow-intensity", `${(t.glowIntensity ?? 40) / 100}`);
+  root.style.setProperty("--glow-intensity", `${(t.glowIntensity ?? 20) / 100}`);
 
-  // Unified semantic design tokens
-  root.style.setProperty("--bg-app", t.bg);
-  root.style.setProperty("--bg-sidebar", t.sidebarBg);
-  root.style.setProperty("--bg-content", t.sidebarBg);
+  const cleanBgImg = (t.bgImage || "").trim();
+  const hasBgImg = cleanBgImg.length > 0;
+  root.style.setProperty(
+    "--theme-bg-image",
+    hasBgImg ? `url("${cleanBgImg.replace(/"/g, '\\"')}")` : "none"
+  );
+  root.style.setProperty("--theme-bg-opacity", `${((t.bgImageOpacity ?? 32) / 100).toFixed(2)}`);
+  root.style.setProperty("--theme-bg-blur", `${t.bgImageBlur ?? 4}px`);
+  root.dataset.hasBgImage = hasBgImg ? "true" : "false";
+
+  // Unified semantic design tokens (zero bluish-slate tints — pure neutral stone/black/grey/red)
+  root.style.setProperty("--bg-app", hasBgImg ? hexToRgba(t.bg, isLight ? 0.78 : 0.72) : t.bg);
+  root.style.setProperty("--bg-sidebar", hasBgImg ? hexToRgba(t.sidebarBg, isLight ? 0.86 : 0.82) : t.sidebarBg);
+  root.style.setProperty("--bg-content", hasBgImg ? hexToRgba(t.sidebarBg, isLight ? 0.84 : 0.8) : t.sidebarBg);
   root.style.setProperty("--bg-surface", t.surface);
   root.style.setProperty("--bg-surface-hover", t.surfaceHover);
-  root.style.setProperty("--bg-selected", isLight ? "#e2e8f0" : "#333333");
-  root.style.setProperty("--bg-popover", isLight ? "#ffffff" : "#242424");
-  root.style.setProperty("--bg-elevated", isLight ? "#ffffff" : "#181818");
-  root.style.setProperty("--bg-overlay", isLight ? "rgba(255, 255, 255, 0.96)" : "#242424");
-  root.style.setProperty("--bg-input", isLight ? "#ffffff" : "#181818");
-  root.style.setProperty("--surface-subtle", isLight ? "rgba(15, 23, 42, 0.04)" : "rgba(255, 255, 255, 0.05)");
-  root.style.setProperty("--surface-alt", isLight ? "rgba(15, 23, 42, 0.065)" : "#1f1f1f");
+  root.style.setProperty("--bg-selected", isLight ? "#d2cec5" : "#333333");
+  root.style.setProperty("--bg-popover", isLight ? "#f1efe9" : "#222222");
+  root.style.setProperty("--bg-elevated", isLight ? "#f1efe9" : "#181818");
+  root.style.setProperty("--bg-overlay", isLight ? "rgba(241, 239, 233, 0.96)" : "rgba(24, 24, 24, 0.96)");
+  root.style.setProperty("--bg-input", isLight ? "#e8e5df" : "#181818");
+  root.style.setProperty("--surface-subtle", isLight ? "rgba(0, 0, 0, 0.045)" : "rgba(255, 255, 255, 0.05)");
+  root.style.setProperty("--surface-alt", isLight ? "rgba(0, 0, 0, 0.07)" : "#1f1f1f");
   root.style.setProperty("--text-primary", t.text);
-  root.style.setProperty("--text-secondary", isLight ? "#334155" : "#b3b3b3");
-  root.style.setProperty("--text-muted", isLight ? "#64748b" : "#7a7a7a");
-  root.style.setProperty("--icon-disabled", isLight ? "#94a3b8" : "#535353");
+  root.style.setProperty("--text-secondary", isLight ? "#363636" : "#b3b3b3");
+  root.style.setProperty("--text-muted", t.muted);
+  root.style.setProperty("--icon-disabled", isLight ? "#8a8a8a" : "#555555");
   root.style.setProperty("--border-subtle", t.border);
-  root.style.setProperty("--border-strong", isLight ? "rgba(15, 23, 42, 0.22)" : "#3a3a3a");
-  root.style.setProperty("--video-accent-soft", hexToRgba(t.videoAccent, isLight ? 0.14 : 0.16));
-  root.style.setProperty("--music-accent-soft", hexToRgba(t.musicAccent, isLight ? 0.14 : 0.16));
+  root.style.setProperty("--border-strong", isLight ? "rgba(0, 0, 0, 0.24)" : "#3c3c3c");
+  root.style.setProperty("--video-accent-soft", hexToRgba(t.videoAccent, isLight ? 0.14 : 0.18));
+  root.style.setProperty("--music-accent-soft", hexToRgba(t.musicAccent, isLight ? 0.14 : 0.18));
   root.style.setProperty("--video-accent-contrast", videoContrast);
   root.style.setProperty("--music-accent-contrast", musicContrast);
-  root.style.setProperty("--scrollbar-thumb", isLight ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.22)");
-  root.style.setProperty("--scrollbar-thumb-hover", isLight ? "rgba(15, 23, 42, 0.38)" : "rgba(255, 255, 255, 0.38)");
-  root.style.setProperty("--overlay-scrim", isLight ? "rgba(15, 23, 42, 0.44)" : "rgba(0, 0, 0, 0.72)");
-  root.style.setProperty("--shadow-elevated", isLight ? "0 14px 36px rgba(15, 23, 42, 0.14)" : "0 16px 40px rgba(0, 0, 0, 0.65)");
+  root.style.setProperty("--scrollbar-thumb", isLight ? "rgba(0, 0, 0, 0.24)" : "rgba(255, 255, 255, 0.22)");
+  root.style.setProperty("--scrollbar-thumb-hover", isLight ? "rgba(0, 0, 0, 0.42)" : "rgba(255, 255, 255, 0.38)");
+  root.style.setProperty("--overlay-scrim", isLight ? "rgba(0, 0, 0, 0.38)" : "rgba(0, 0, 0, 0.72)");
+  root.style.setProperty("--shadow-elevated", isLight ? "0 14px 36px rgba(0, 0, 0, 0.16)" : "0 16px 40px rgba(0, 0, 0, 0.65)");
+  root.style.setProperty("--danger", "#ef4444");
+  root.style.setProperty("--danger-soft", "rgba(239, 68, 68, 0.16)");
+  root.style.setProperty("--warning", "#ef4444");
+  root.style.setProperty("--success", isLight ? "#181818" : "#f5f5f5");
+  root.style.setProperty("--info", t.muted);
 
   root.dataset.themeMode = isLight ? "light" : "dark";
   root.style.colorScheme = isLight ? "light" : "dark";

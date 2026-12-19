@@ -62,12 +62,22 @@ jobs:
         shell: pwsh
         env:
           SIGN_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $buildId = if ($env:GITHUB_SHA) { $env:GITHUB_SHA.Substring(0, [Math]::Min(12, $env:GITHUB_SHA.Length)) } else { "ci" }
+          "VMP_BUILD_ID=$buildId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           if ([string]::IsNullOrWhiteSpace($env:SIGN_KEY)) {
             Write-Warning "TAURI_SIGNING_PRIVATE_KEY secret is not set. Building unsigned Windows installer & EXE (add TAURI_SIGNING_PRIVATE_KEY to Repo Secrets to enable signed auto-updates & latest.json)."
             "has_key=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
             "has_key=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            $ver = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
+            $tag = "v$ver"
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Release $tag already exists — replacing it cleanly for same-version hotfix build $buildId..."
+              gh release delete $tag --yes --cleanup-tag
+            }
           }
 
       - name: Build & Publish Signed Windows Release
@@ -80,7 +90,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "VMP - Viper Media Player v__VERSION__"
-          releaseBody: "Automatic signed Windows release for VMP - Viper Media Player."
+          releaseBody: "Automatic signed Windows release for VMP - Viper Media Player. [build:${{ env.VMP_BUILD_ID }}]"
           releaseDraft: false
           prerelease: false
 

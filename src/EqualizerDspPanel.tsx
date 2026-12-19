@@ -24,7 +24,11 @@ import {
   EqMode,
   ParametricBand,
   ParametricFilterType,
+  Spatial8DLayerConfig,
+  Spatial8DLayerId,
+  Spatial8DLayersConfig,
   computeTotalResponseDbAtFreq,
+  createDefaultSpatial8DLayers,
   downsample31To10Gains,
   formatHzLabel,
   interpolate10To31Gains,
@@ -44,6 +48,7 @@ interface EqualizerDspPanelProps {
   spatial8DEnabled?: boolean;
   spatial8DSpeed?: number;
   spatial8DDistance?: number;
+  spatial8DLayers?: Spatial8DLayersConfig;
   customPresets: CustomSavedPreset[];
   onChangeDsp: (patch: Partial<DspProfileSettings>) => void;
   onResetDsp: () => void;
@@ -51,6 +56,7 @@ interface EqualizerDspPanelProps {
   onChangeChannelMode: (mode: AudioChannelMode) => void;
   onSelectSinkId: (id: string) => void;
   onChangeSpatial8D?: (enabled: boolean, speed: number, distance: number) => void;
+  onChangeSpatial8DLayers?: (layers: Spatial8DLayersConfig) => void;
   onSaveCustomPreset: (name: string) => void;
   onDeleteCustomPreset: (id: string) => void;
 }
@@ -213,7 +219,26 @@ interface SpatialHeadVisualizerProps {
   spatial8DEnabled: boolean;
   spatial8DSpeed: number;
   spatial8DDistance: number;
+  spatial8DLayers: Spatial8DLayersConfig;
 }
+
+const LAYER_PHASE_OFFSETS: Record<Spatial8DLayerId, number> = {
+  middle: 0,
+  top: (Math.PI * 2) / 3,
+  down: (Math.PI * 4) / 3,
+};
+
+const LAYER_TAG: Record<Spatial8DLayerId, string> = {
+  top: "T",
+  middle: "M",
+  down: "D",
+};
+
+const LAYER_META: { id: Spatial8DLayerId; label: string; badge: string }[] = [
+  { id: "top", label: "Top Layer", badge: "Above Head" },
+  { id: "middle", label: "Middle Layer", badge: "Ear Level" },
+  { id: "down", label: "Down Layer", badge: "Below Head" },
+];
 
 const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
   variant,
@@ -227,6 +252,7 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
   spatial8DEnabled,
   spatial8DSpeed,
   spatial8DDistance,
+  spatial8DLayers,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -255,7 +281,7 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
         (variant === "video"
           ? cs.getPropertyValue("--yt-red")
           : cs.getPropertyValue("--sp-green")
-        ).trim() || (variant === "video" ? "#ff0033" : "#1db954");
+        ).trim() || "#ffffff";
       const borderCol = cs.getPropertyValue("--border").trim() || "#2a2a2a";
       const mutedCol = cs.getPropertyValue("--muted").trim() || "#aaaaaa";
       const textCol = cs.getPropertyValue("--text").trim() || "#f1f1f1";
@@ -265,11 +291,11 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       ctx.clearRect(0, 0, w, h);
       const cx = w / 2;
       const cy = h / 2 + 2;
-      const maxR = Math.min(w * 0.42, h * 0.42);
-      const minR = 23;
+      const maxR = Math.min(w * 0.44, h * 0.43);
+      const minR = 22;
 
-      // Concentric room distance rings (Close -> Mid -> Far)
-      [0.38, 0.7, 1.0].forEach((f) => {
+      // Concentric room distance rings (Close 100% -> Far 200% -> Ultra 300%)
+      [0.33, 0.66, 1.0].forEach((f) => {
         ctx.beginPath();
         ctx.arc(cx, cy, minR + (maxR - minR) * f, 0, Math.PI * 2);
         ctx.strokeStyle = borderCol;
@@ -279,16 +305,25 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       });
       ctx.setLineDash([]);
 
-      // Active 8D distance orbit ring highlight
-      const distNorm = Math.max(0, Math.min(1, spatial8DDistance / 100));
-      const orbitR = minR + (maxR - minR) * (0.28 + distNorm * 0.72);
-      if (spatial8DEnabled) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, orbitR, 0, Math.PI * 2);
-        ctx.strokeStyle = accentHex;
-        ctx.globalAlpha = 0.35;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+      const activeLayerIds = (["top", "middle", "down"] as Spatial8DLayerId[]).filter(
+        (id) => spatial8DLayers[id]?.enabled
+      );
+      const hasAny8DLayer = spatial8DEnabled && activeLayerIds.length > 0;
+
+      // Active 8D distance orbit rings highlight (per active layer)
+      if (hasAny8DLayer) {
+        activeLayerIds.forEach((layerId) => {
+          const distNorm = Math.max(0, Math.min(1, (spatial8DLayers[layerId]?.distance ?? spatial8DDistance) / 300));
+          const lr = minR + (maxR - minR) * (0.18 + distNorm * 0.82);
+          ctx.beginPath();
+          ctx.arc(cx, cy, lr, 0, Math.PI * 2);
+          ctx.strokeStyle = layerId === "middle" ? accentHex : layerId === "top" ? "#ffffff" : "#a3a3a3";
+          ctx.globalAlpha = layerId === "middle" ? 0.35 : 0.24;
+          ctx.lineWidth = 1.25;
+          if (layerId === "down") ctx.setLineDash([2, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
         ctx.globalAlpha = 1;
       }
 
@@ -299,12 +334,12 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
       if (channelMode === "left") rightPower = 0.08;
       else if (channelMode === "right") leftPower = 0.08;
 
-      // Live 8D orb angle
-      const theta = spatial8DEnabled
+      // Live primary 8D orb angle
+      const baseTheta = hasAny8DLayer
         ? (nowMs / 1000) * Math.max(0.05, spatial8DSpeed) * Math.PI * 2
         : -Math.PI / 2;
-      const panShift = spatial8DEnabled ? Math.sin(theta) : 0;
-      if (spatial8DEnabled) {
+      const panShift = hasAny8DLayer ? Math.sin(baseTheta) : 0;
+      if (hasAny8DLayer) {
         leftPower *= Math.max(0.25, 1 - Math.max(0, panShift) * 0.65);
         rightPower *= Math.max(0.25, 1 - Math.max(0, -panShift) * 0.65);
       }
@@ -333,7 +368,7 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
         ctx.beginPath();
         ctx.moveTo(cx - 17, cy);
         ctx.quadraticCurveTo(cx, cy - 28 - cfNorm * 12, cx + 17, cy);
-        ctx.strokeStyle = "#60a5fa";
+        ctx.strokeStyle = "#d4d4d4";
         ctx.lineWidth = 1.4 + cfNorm * 1.4;
         ctx.globalAlpha = 0.25 + cfNorm * 0.55;
         ctx.stroke();
@@ -383,18 +418,34 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
             ? maxR * 0.72
             : effBal * (maxR * 0.78);
 
-      if (spatial8DEnabled) {
-        // Orbiting 8D sound orb + fading trail
-        for (let t = 7; t >= 0; t--) {
-          const lagTheta = theta - t * 0.17;
-          const ox = cx + Math.sin(lagTheta) * orbitR + balXOffset * 0.35;
-          const oy = cy - Math.cos(lagTheta) * orbitR * 0.85;
-          ctx.beginPath();
-          ctx.arc(ox, oy, t === 0 ? 6.5 : Math.max(2, 5.2 - t * 0.55), 0, Math.PI * 2);
-          ctx.fillStyle = accentHex;
-          ctx.globalAlpha = t === 0 ? 1 : (1 - t / 8) * 0.38;
-          ctx.fill();
-        }
+      if (hasAny8DLayer) {
+        // Orbiting 8D sound orbs for every active elevation layer (Top / Middle / Down)
+        activeLayerIds.forEach((layerId) => {
+          const layerCfg = spatial8DLayers[layerId];
+          const distNorm = Math.max(0, Math.min(1, (layerCfg?.distance ?? spatial8DDistance) / 300));
+          const layerOrbitR = minR + (maxR - minR) * (0.18 + distNorm * 0.82);
+          const layerTheta = baseTheta + LAYER_PHASE_OFFSETS[layerId];
+          const elevShift = layerId === "top" ? -6 : layerId === "down" ? 6 : 0;
+          const orbColor = layerId === "middle" ? accentHex : layerId === "top" ? "#ffffff" : "#a3a3a3";
+
+          for (let t = 6; t >= 0; t--) {
+            const lagTheta = layerTheta - t * 0.17;
+            const ox = cx + Math.sin(lagTheta) * layerOrbitR + balXOffset * 0.35;
+            const oy = cy - Math.cos(lagTheta) * layerOrbitR * 0.8 + elevShift;
+            ctx.beginPath();
+            ctx.arc(ox, oy, t === 0 ? 7.2 : Math.max(1.8, 4.8 - t * 0.55), 0, Math.PI * 2);
+            ctx.fillStyle = orbColor;
+            ctx.globalAlpha = t === 0 ? 0.96 : (1 - t / 7) * 0.32;
+            ctx.fill();
+            if (t === 0) {
+              ctx.globalAlpha = 1;
+              ctx.font = '700 8px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+              ctx.fillStyle = "#000000";
+              ctx.textAlign = "center";
+              ctx.fillText(LAYER_TAG[layerId], ox, oy + 2.8);
+            }
+          }
+        });
         ctx.globalAlpha = 1;
       } else {
         // Live Stereo / Balance Focal Dot on front arc
@@ -428,21 +479,23 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
 
       ctx.textAlign = "center";
       ctx.fillStyle = mutedCol;
-      const modeDesc = spatial8DEnabled
-        ? `8D Orbit • Dist ${Math.round(spatial8DDistance)}%`
-        : Math.abs(effBal) > 0.02
-          ? `Balance ${effBal < 0 ? `L ${Math.round(Math.abs(effBal) * 100)}%` : `R ${Math.round(effBal * 100)}%`}`
-          : spatialNorm > 0.02
-            ? `Wide Stage ${spatialAmount}%`
-            : cfNorm > 0.02
-              ? `Crossfeed ${crossfeedAmount}%`
-              : channelMode === "mono"
-                ? "Centered Mono"
-                : "Centered Stereo";
+      const modeDesc = hasAny8DLayer
+        ? `8D ${activeLayerIds.map((id) => LAYER_TAG[id]).join("+")} • ${Math.round(spatial8DDistance)}%`
+        : spatial8DEnabled
+          ? "8D Active (Select Layer)"
+          : Math.abs(effBal) > 0.02
+            ? `Balance ${effBal < 0 ? `L ${Math.round(Math.abs(effBal) * 100)}%` : `R ${Math.round(effBal * 100)}%`}`
+            : spatialNorm > 0.02
+              ? `Wide Stage ${spatialAmount}%`
+              : cfNorm > 0.02
+                ? `Crossfeed ${crossfeedAmount}%`
+                : channelMode === "mono"
+                  ? "Centered Mono"
+                  : "Centered Stereo";
       ctx.fillText(modeDesc, cx, h - 6);
 
       ctx.restore();
-      if (spatial8DEnabled) {
+      if (hasAny8DLayer) {
         rafId = requestAnimationFrame(draw);
       }
     };
@@ -463,6 +516,7 @@ const SpatialHeadVisualizer: React.FC<SpatialHeadVisualizerProps> = ({
     spatial8DEnabled,
     spatial8DSpeed,
     spatial8DDistance,
+    spatial8DLayers,
   ]);
 
   return (
@@ -486,6 +540,7 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
   spatial8DEnabled = false,
   spatial8DSpeed = 0.18,
   spatial8DDistance = 45,
+  spatial8DLayers,
   customPresets,
   onChangeDsp,
   onResetDsp,
@@ -493,9 +548,30 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
   onChangeChannelMode,
   onSelectSinkId,
   onChangeSpatial8D,
+  onChangeSpatial8DLayers,
   onSaveCustomPreset,
   onDeleteCustomPreset,
 }) => {
+  const effectiveLayers: Spatial8DLayersConfig = useMemo(
+    () => spatial8DLayers ?? createDefaultSpatial8DLayers(spatial8DDistance),
+    [spatial8DLayers, spatial8DDistance]
+  );
+
+  const updateLayerField = <K extends keyof Spatial8DLayerConfig>(
+    layerId: Spatial8DLayerId,
+    field: K,
+    value: Spatial8DLayerConfig[K]
+  ) => {
+    if (!onChangeSpatial8DLayers) return;
+    const next: Spatial8DLayersConfig = {
+      ...effectiveLayers,
+      [layerId]: {
+        ...effectiveLayers[layerId],
+        [field]: value,
+      },
+    };
+    onChangeSpatial8DLayers(next);
+  };
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hoverBandInfo, setHoverBandInfo] = useState<{ freq: string; db: number } | null>(null);
   const [curveHover, setCurveHover] = useState<{ xPct: number; freqLabel: string; db: number } | null>(null);
@@ -639,7 +715,7 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
         (variant === "video"
           ? cs.getPropertyValue("--yt-red")
           : cs.getPropertyValue("--sp-green")
-        ).trim() || (variant === "video" ? "#ff0033" : "#1db954");
+        ).trim() || "#ffffff";
       const borderCol = cs.getPropertyValue("--border").trim() || "#2a2a2a";
       const mutedCol = cs.getPropertyValue("--muted").trim() || "#aaaaaa";
 
@@ -1435,6 +1511,7 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
             spatial8DEnabled={spatial8DEnabled}
             spatial8DSpeed={spatial8DSpeed}
             spatial8DDistance={spatial8DDistance}
+            spatial8DLayers={effectiveLayers}
           />
 
           {onChangeSpatial8D && (
@@ -1464,19 +1541,26 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
 
               <div className="dsp-control-item">
                 <div className="dsp-control-row">
-                  <span className="dsp-control-name">8D Audio Distance</span>
+                  <span className="dsp-control-name">8D Master Distance</span>
                   <div className="dsp-val-reset">
                     <strong>
-                      {spatial8DDistance <= 25
+                      {spatial8DDistance <= 30
                         ? `Close (${spatial8DDistance}%)`
-                        : spatial8DDistance >= 75
-                          ? `Far (${spatial8DDistance}%)`
-                          : `Mid (${spatial8DDistance}%)`}
+                        : spatial8DDistance <= 95
+                          ? `Mid (${spatial8DDistance}%)`
+                          : spatial8DDistance <= 190
+                            ? `Far (${spatial8DDistance}%)`
+                            : `Ultra Far (${spatial8DDistance}%)`}
                     </strong>
                     <button
                       type="button"
                       className="mini-reset-btn"
-                      onClick={() => onChangeSpatial8D(spatial8DEnabled, spatial8DSpeed, 45)}
+                      onClick={() => {
+                        onChangeSpatial8D(spatial8DEnabled, spatial8DSpeed, 45);
+                        if (onChangeSpatial8DLayers) {
+                          onChangeSpatial8DLayers(createDefaultSpatial8DLayers(45));
+                        }
+                      }}
                     >
                       45%
                     </button>
@@ -1485,13 +1569,153 @@ export const EqualizerDspPanel: React.FC<EqualizerDspPanelProps> = ({
                 <input
                   type="range"
                   min={0}
-                  max={100}
+                  max={300}
                   step={1}
                   disabled={!spatial8DEnabled}
-                  value={spatial8DDistance}
-                  onChange={(e) => onChangeSpatial8D(spatial8DEnabled, spatial8DSpeed, Number(e.target.value))}
+                  value={Math.min(300, Math.max(0, spatial8DDistance))}
+                  onChange={(e) => {
+                    const nextDist = Number(e.target.value);
+                    const delta = nextDist - spatial8DDistance;
+                    onChangeSpatial8D(spatial8DEnabled, spatial8DSpeed, nextDist);
+                    if (onChangeSpatial8DLayers) {
+                      onChangeSpatial8DLayers({
+                        top: {
+                          ...effectiveLayers.top,
+                          distance: Math.max(0, Math.min(300, Math.round(effectiveLayers.top.distance + delta))),
+                        },
+                        middle: {
+                          ...effectiveLayers.middle,
+                          distance: Math.max(0, Math.min(300, Math.round(effectiveLayers.middle.distance + delta))),
+                        },
+                        down: {
+                          ...effectiveLayers.down,
+                          distance: Math.max(0, Math.min(300, Math.round(effectiveLayers.down.distance + delta))),
+                        },
+                      });
+                    }
+                  }}
                 />
               </div>
+
+              {onChangeSpatial8DLayers && (
+                <div className="dsp-8d-layers-wrap">
+                  <div className="dsp-control-row">
+                    <span className="dsp-control-name">8D Elevation Layers &amp; Per-Layer Distance EQ</span>
+                    <span className="dsp-8d-active-pill">
+                      {(["top", "middle", "down"] as Spatial8DLayerId[]).filter((id) => effectiveLayers[id].enabled).length}/3 Active
+                    </span>
+                  </div>
+
+                  <div className="dsp-8d-layer-cards">
+                    {LAYER_META.map(({ id, label, badge }) => {
+                      const layerCfg = effectiveLayers[id];
+                      const layerActive = spatial8DEnabled && layerCfg.enabled;
+                      return (
+                        <div key={id} className={`dsp-8d-layer-card ${layerCfg.enabled ? "enabled" : ""}`}>
+                          <div className="dsp-8d-layer-head">
+                            <div className="dsp-8d-layer-title">
+                              <span className="dsp-8d-layer-code">{LAYER_TAG[id]}</span>
+                              <strong>{label}</strong>
+                              <span className="dsp-8d-layer-badge">{badge}</span>
+                            </div>
+                            <div className="dsp-val-reset">
+                              <button
+                                type="button"
+                                className="mini-reset-btn"
+                                title={`Reset ${label} distance & EQ`}
+                                onClick={() => {
+                                  const def = createDefaultSpatial8DLayers(spatial8DDistance)[id];
+                                  onChangeSpatial8DLayers({
+                                    ...effectiveLayers,
+                                    [id]: { ...def, enabled: layerCfg.enabled },
+                                  });
+                                }}
+                              >
+                                Reset
+                              </button>
+                              <DspMiniSwitch
+                                checked={layerCfg.enabled}
+                                onChange={() => updateLayerField(id, "enabled", !layerCfg.enabled)}
+                                title={`Toggle ${label}`}
+                              />
+                            </div>
+                          </div>
+
+                          {layerCfg.enabled && (
+                            <div className="dsp-8d-layer-body">
+                              <div className="dsp-8d-mini-slider">
+                                <div className="dsp-control-row">
+                                  <span className="dsp-8d-mini-label">Layer Distance</span>
+                                  <strong>{layerCfg.distance}%</strong>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={300}
+                                  step={1}
+                                  disabled={!layerActive}
+                                  value={layerCfg.distance}
+                                  onChange={(e) => updateLayerField(id, "distance", Number(e.target.value))}
+                                />
+                              </div>
+
+                              <div className="dsp-8d-eq-grid">
+                                <div className="dsp-8d-mini-slider">
+                                  <div className="dsp-control-row">
+                                    <span className="dsp-8d-mini-label">Dist EQ Bass</span>
+                                    <strong>{formatDb(layerCfg.eqLowDb)}</strong>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-12}
+                                    max={12}
+                                    step={0.5}
+                                    disabled={!layerActive}
+                                    value={layerCfg.eqLowDb}
+                                    onChange={(e) => updateLayerField(id, "eqLowDb", Number(e.target.value))}
+                                  />
+                                </div>
+
+                                <div className="dsp-8d-mini-slider">
+                                  <div className="dsp-control-row">
+                                    <span className="dsp-8d-mini-label">Dist EQ Mid</span>
+                                    <strong>{formatDb(layerCfg.eqMidDb)}</strong>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-12}
+                                    max={12}
+                                    step={0.5}
+                                    disabled={!layerActive}
+                                    value={layerCfg.eqMidDb}
+                                    onChange={(e) => updateLayerField(id, "eqMidDb", Number(e.target.value))}
+                                  />
+                                </div>
+
+                                <div className="dsp-8d-mini-slider">
+                                  <div className="dsp-control-row">
+                                    <span className="dsp-8d-mini-label">Dist EQ Treble</span>
+                                    <strong>{formatDb(layerCfg.eqHighDb)}</strong>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-12}
+                                    max={12}
+                                    step={0.5}
+                                    disabled={!layerActive}
+                                    value={layerCfg.eqHighDb}
+                                    onChange={(e) => updateLayerField(id, "eqHighDb", Number(e.target.value))}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

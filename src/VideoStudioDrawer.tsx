@@ -309,7 +309,7 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
         const borderCol = cs.getPropertyValue("--border").trim() || "rgba(255,255,255,0.1)";
         const borderStrong = cs.getPropertyValue("--border-strong").trim() || "rgba(255,255,255,0.16)";
         const textCol = cs.getPropertyValue("--text-primary").trim() || cs.getPropertyValue("--text").trim() || "#f1f5f9";
-        const mutedCol = cs.getPropertyValue("--text-muted").trim() || cs.getPropertyValue("--muted").trim() || "#94a3b8";
+        const mutedCol = cs.getPropertyValue("--text-muted").trim() || cs.getPropertyValue("--muted").trim() || "#a3a3a3";
         const isLightTheme = document.documentElement.dataset.themeMode === "light";
 
         ctx.clearRect(0, 0, w, h);
@@ -360,8 +360,8 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
           ctx.stroke();
         };
         drawHistChannel(rBins, "#ef4444", "rgba(239,68,68,0.22)");
-        drawHistChannel(gBins, "#22c55e", "rgba(34,197,94,0.22)");
-        drawHistChannel(bBins, "#3b82f6", "rgba(59,130,246,0.24)");
+        drawHistChannel(gBins, "#d4d4d4", "rgba(212,212,212,0.20)");
+        drawHistChannel(bBins, "#737373", "rgba(115,115,115,0.24)");
         ctx.restore();
 
         // Draw Luminance Waveform on Right
@@ -610,7 +610,7 @@ export const VideoStudioDrawer: React.FC<VideoStudioDrawerProps> = ({
                     >
                       <span
                         className="ytp-studio-lut-swatch"
-                        style={{ background: "linear-gradient(135deg, #4f46e5 0%, #ec4899 100%)" }}
+                        style={{ background: "linear-gradient(135deg, #1f1f1f 0%, #dc2626 100%)" }}
                       />
                       <span className="ytp-studio-lut-name">{cl.name}</span>
                     </button>

@@ -1,5 +1,6 @@
 use crate::{build_media_file, MediaFile};
 use serde::Serialize;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use tauri::AppHandle;
 use walkdir::WalkDir;
@@ -12,11 +13,56 @@ pub struct RemovableDrive {
     pub drive_type: String,
 }
 
+#[derive(Serialize, Clone)]
+pub struct FullPcMediaScan {
+    pub files: Vec<MediaFile>,
+    pub folder_paths: Vec<String>,
+}
+
 fn is_ignored_system_dir(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
         "$recycle.bin" | "system volume information" | "$windows.~bt" | "recovery"
+    )
+}
+
+fn is_ignored_pc_scan_dir(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.') || lower.starts_with('$') {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "appdata"
+            | "application data"
+            | "local settings"
+            | "recovery"
+            | "perflogs"
+            | "boot"
+            | "msocache"
+            | "system volume information"
+            | "node_modules"
+            | "target"
+            | "__pycache__"
+            | "venv"
+            | "windowsapps"
+            | "wpsystem"
+            | "wudownloadcache"
+            | "temp"
+            | "tmp"
+            | "cache"
+            | "caches"
+            | "steamapps"
+            | "epic games"
+            | "riot games"
+            | "xboxgames"
+            | "programw6432"
+            | "common files"
     )
 }
 
@@ -235,6 +281,39 @@ mod win {
         drives
     }
 
+    pub fn enumerate_all_drive_roots() -> Vec<String> {
+        let mask = unsafe { GetLogicalDrives() };
+        let mut roots = Vec::new();
+        for idx in 0..26u32 {
+            if (mask & (1 << idx)) == 0 {
+                continue;
+            }
+            let letter_char = (b'A' + idx as u8) as char;
+            let root = format!(r"{}:\", letter_char);
+            let root_w = to_wide_null(&root);
+            let dtype = unsafe { GetDriveTypeW(root_w.as_ptr()) };
+            if dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE {
+                continue;
+            }
+            let mounted = unsafe {
+                GetVolumeInformationW(
+                    root_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if mounted != 0 {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
     pub fn notify_device_change(app: &AppHandle) {
         let seq = DEVICE_CHANGE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         let app_clone = app.clone();
@@ -255,6 +334,9 @@ mod win {
     use super::*;
     pub fn enumerate_removable_drives() -> Vec<RemovableDrive> {
         Vec::new()
+    }
+    pub fn enumerate_all_drive_roots() -> Vec<String> {
+        vec!["/".to_string()]
     }
     pub fn notify_device_change(_app: &AppHandle) {}
 }
@@ -283,6 +365,74 @@ pub async fn scan_removable_drive(drive_path: String) -> Vec<MediaFile> {
     .unwrap_or_default()
 }
 
+pub(crate) fn scan_pc_roots(roots: &[String]) -> FullPcMediaScan {
+    let mut files = Vec::new();
+    let mut seen_paths = HashSet::<String>::new();
+    let mut folder_set = BTreeSet::<String>::new();
+
+    for root in roots {
+        let root_path = Path::new(root);
+        if !root_path.exists() || !root_path.is_dir() {
+            continue;
+        }
+        let walker = WalkDir::new(root_path)
+            .max_depth(9)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| {
+                if entry.depth() > 0 && entry.file_type().is_dir() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        return !is_ignored_pc_scan_dir(name);
+                    }
+                }
+                true
+            });
+
+        for entry in walker.flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if let Some(media) = build_media_file(entry.path()) {
+                let key = media.path.to_ascii_lowercase();
+                if seen_paths.insert(key) {
+                    if let Some(parent_dir) = entry.path().parent() {
+                        let parent_str = parent_dir.to_string_lossy().into_owned();
+                        if !parent_str.trim().is_empty() {
+                            folder_set.insert(parent_str);
+                        }
+                    }
+                    files.push(media);
+                }
+            }
+        }
+    }
+
+    files.sort_by(|a, b| {
+        a.folder
+            .to_ascii_lowercase()
+            .cmp(&b.folder.to_ascii_lowercase())
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    FullPcMediaScan {
+        files,
+        folder_paths: folder_set.into_iter().collect(),
+    }
+}
+
+#[tauri::command]
+pub async fn scan_full_pc_media() -> FullPcMediaScan {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = win::enumerate_all_drive_roots();
+        scan_pc_roots(&roots)
+    })
+    .await
+    .unwrap_or(FullPcMediaScan {
+        files: Vec::new(),
+        folder_paths: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,11 +443,37 @@ mod tests {
         assert!(is_ignored_system_dir("System Volume Information"));
         assert!(!is_ignored_system_dir("Movies"));
         assert!(!is_ignored_system_dir("Music"));
+        assert!(is_ignored_pc_scan_dir("Windows"));
+        assert!(is_ignored_pc_scan_dir("node_modules"));
+        assert!(is_ignored_pc_scan_dir(".git"));
+        assert!(!is_ignored_pc_scan_dir("Users"));
+        assert!(!is_ignored_pc_scan_dir("Videos"));
     }
 
     #[test]
     fn scan_nonexistent_root_returns_empty() {
         let missing = Path::new(r"Z:\__nonexistent_vmp_test_drive__");
         assert!(scan_media_on_root(missing).is_empty());
+    }
+
+    #[test]
+    fn scan_pc_roots_returns_full_parent_folder_paths() {
+        let temp_root = std::env::temp_dir().join(format!("vmp_pc_scan_test_{}", std::process::id()));
+        let sub_dir = temp_root.join("Movies").join("SciFi");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let video_file = sub_dir.join("clip.mp4");
+        std::fs::write(&video_file, b"dummy").unwrap();
+
+        let res = scan_pc_roots(&[temp_root.to_string_lossy().into_owned()]);
+        assert_eq!(res.files.len(), 1);
+        assert_eq!(res.folder_paths.len(), 1);
+        assert_eq!(
+            Path::new(&res.folder_paths[0]),
+            sub_dir.as_path(),
+            "folder_paths must contain full parent directory path, not leaf folder name"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

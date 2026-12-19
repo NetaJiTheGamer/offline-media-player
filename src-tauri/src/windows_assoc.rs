@@ -86,11 +86,7 @@ pub(crate) fn normalize_cli_path(raw: &str) -> Option<PathBuf> {
     };
 
     let s = candidate.to_string_lossy();
-    if let Some(stripped) = s.strip_prefix(r"\\?\") {
-        Some(PathBuf::from(stripped))
-    } else {
-        Some(candidate)
-    }
+    Some(PathBuf::from(strip_verbatim_prefix(&s)))
 }
 
 pub fn extract_launch_files_from_args() -> Vec<MediaFile> {
@@ -593,33 +589,154 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(unc_rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        format!(r"\\{}", unc_rest)
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub(crate) fn sanitize_explorer_path(raw: &str) -> Option<PathBuf> {
+    let base = normalize_cli_path(raw).unwrap_or_else(|| PathBuf::from(raw.trim().trim_matches('"')));
+    let raw_str = base.to_string_lossy();
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    let normalized_str = {
+        let s = strip_verbatim_prefix(trimmed).replace('/', "\\");
+        // Trim trailing separator unless it's a drive root like "C:\"
+        let bytes = s.as_bytes();
+        if bytes.len() > 3 && s.ends_with('\\') {
+            s.trim_end_matches('\\').to_string()
+        } else {
+            s
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let normalized_str = strip_verbatim_prefix(trimmed);
+
+    let candidate = PathBuf::from(&normalized_str);
+    if candidate.exists() {
+        if let Ok(canon) = std::fs::canonicalize(&candidate) {
+            let clean_canon = strip_verbatim_prefix(&canon.to_string_lossy());
+            return Some(PathBuf::from(clean_canon));
+        }
+    }
+    Some(candidate)
+}
+
+#[cfg(target_os = "windows")]
+mod win_shell {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *const core::ffi::c_void, dw_coinit: u32) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ILCreateFromPathW(psz_path: *const u16) -> *mut core::ffi::c_void;
+        fn ILFree(pidl: *mut core::ffi::c_void);
+        fn SHOpenFolderAndSelectItems(
+            pidl_folder: *const core::ffi::c_void,
+            cidl: u32,
+            apidl: *const *const core::ffi::c_void,
+            dw_flags: u32,
+        ) -> i32;
+        fn ShellExecuteW(
+            hwnd: *const core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    fn to_wide_null(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn open_directory(dir: &Path) -> Result<(), String> {
+        let wide_dir = to_wide_null(dir.as_os_str());
+        let wide_open = to_wide_null(OsStr::new("open"));
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED);
+            let res = ShellExecuteW(
+                std::ptr::null(),
+                wide_open.as_ptr(),
+                wide_dir.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            if res > 32 {
+                return Ok(());
+            }
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Failed opening folder in Explorer: {}", e))?;
+        Ok(())
+    }
+
+    pub fn select_file(file: &Path) -> Result<(), String> {
+        let wide_path = to_wide_null(file.as_os_str());
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED);
+            let pidl = ILCreateFromPathW(wide_path.as_ptr());
+            if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                if hr >= 0 {
+                    return Ok(());
+                }
+            }
+        }
+        // Unquoted /select, arg fallback via CommandExt::raw_arg so spaces/brackets never break Explorer
+        use std::os::windows::process::CommandExt;
+        let path_str = file.to_string_lossy().replace('"', "");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path_str))
+            .spawn()
+            .map_err(|e| format!("Failed opening Explorer: {}", e))?;
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub fn reveal_in_explorer(path: String) -> Result<(), String> {
-    let clean = normalize_cli_path(&path).unwrap_or_else(|| PathBuf::from(path.trim()));
+    let clean = sanitize_explorer_path(&path).ok_or_else(|| "Empty path".to_string())?;
     #[cfg(target_os = "windows")]
     {
         if clean.is_dir() {
-            std::process::Command::new("explorer")
-                .arg(&clean)
-                .spawn()
-                .map_err(|e| format!("Failed opening Explorer: {}", e))?;
-            return Ok(());
+            return win_shell::open_directory(&clean);
         }
         if clean.exists() {
-            std::process::Command::new("explorer")
-                .arg(format!("/select,{}", clean.to_string_lossy()))
-                .spawn()
-                .map_err(|e| format!("Failed opening Explorer: {}", e))?;
-            return Ok(());
+            return win_shell::select_file(&clean);
         }
-        if let Some(parent) = clean.parent() {
+        let mut cur = clean.parent();
+        while let Some(parent) = cur {
             if parent.exists() {
-                std::process::Command::new("explorer")
-                    .arg(parent)
-                    .spawn()
-                    .map_err(|e| format!("Failed opening folder: {}", e))?;
-                return Ok(());
+                return win_shell::open_directory(parent);
             }
+            cur = parent.parent();
         }
         Err("Saved file location does not exist".to_string())
     }
@@ -659,6 +776,22 @@ mod tests {
     fn strips_verbatim_prefix() {
         let p = normalize_cli_path(r"\\?\D:\Media\song.flac").unwrap();
         assert_eq!(p, PathBuf::from(r"D:\Media\song.flac"));
+    }
+
+    #[test]
+    fn sanitizes_explorer_paths_for_slashes_quotes_and_verbatim() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                sanitize_explorer_path(r#""\\?\D:/[02] Work/Media/song.mp3""#).unwrap(),
+                PathBuf::from(r"D:\[02] Work\Media\song.mp3")
+            );
+            assert_eq!(
+                sanitize_explorer_path(r"\\?\UNC\server\share\folder\").unwrap(),
+                PathBuf::from(r"\\server\share\folder")
+            );
+        }
+        assert!(sanitize_explorer_path("   ").is_none());
     }
 
     #[test]

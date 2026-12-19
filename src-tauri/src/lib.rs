@@ -1881,6 +1881,66 @@ async fn check_missing_paths(
     })
 }
 
+#[derive(Serialize)]
+struct AppBuildInfo {
+    version: String,
+    build_id: String,
+    build_epoch: u64,
+}
+
+#[tauri::command]
+fn get_build_info() -> AppBuildInfo {
+    AppBuildInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build_id: option_env!("VMP_BUILD_ID").unwrap_or("local").to_string(),
+        build_epoch: option_env!("VMP_BUILD_EPOCH")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0),
+    }
+}
+
+pub(crate) fn extract_remote_build_id(notes: Option<&str>) -> Option<&str> {
+    let text = notes?;
+    let marker = "[build:";
+    let start = text.find(marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find(']')?;
+    let id = rest[..end].trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+pub(crate) fn should_install_remote_update(
+    current_ver: (u64, u64, u64),
+    remote_ver: (u64, u64, u64),
+    local_build_id: &str,
+    local_epoch: u64,
+    remote_notes: Option<&str>,
+    remote_pub_epoch: Option<u64>,
+) -> bool {
+    if remote_ver > current_ver {
+        return true;
+    }
+    if remote_ver < current_ver {
+        return false;
+    }
+    // Same version: allow signed hotfix updates pushed without bumping app version
+    if let Some(remote_id) = extract_remote_build_id(remote_notes) {
+        if !local_build_id.is_empty() && local_build_id != "local" {
+            return remote_id != local_build_id;
+        }
+    }
+    if let Some(r_epoch) = remote_pub_epoch {
+        if local_epoch > 0 {
+            return r_epoch > local_epoch.saturating_add(600);
+        }
+    }
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_files = windows_assoc::extract_launch_files_from_args();
@@ -1896,7 +1956,30 @@ pub fn run() {
         .manage(windows_watcher::FolderWatcherState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .default_version_comparator(|current, release| {
+                    let cur_t = (current.major, current.minor, current.patch);
+                    let rem_t = (release.version.major, release.version.minor, release.version.patch);
+                    let local_id = option_env!("VMP_BUILD_ID").unwrap_or("local");
+                    let local_epoch = option_env!("VMP_BUILD_EPOCH")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let remote_pub_epoch = release
+                        .pub_date
+                        .as_ref()
+                        .and_then(|d| u64::try_from(d.unix_timestamp()).ok());
+                    should_install_remote_update(
+                        cur_t,
+                        rem_t,
+                        local_id,
+                        local_epoch,
+                        release.notes.as_deref(),
+                        remote_pub_epoch,
+                    )
+                })
+                .build(),
+        )
         .on_window_event(|window, event| {
             windows_state::handle_window_event(window, event);
             windows_tray::handle_window_event(window, event);
@@ -1953,7 +2036,9 @@ pub fn run() {
             windows_hotkeys::set_global_hotkeys,
             windows_drives::list_removable_drives,
             windows_drives::scan_removable_drive,
-            windows_watcher::watch_library_folders
+            windows_drives::scan_full_pc_media,
+            windows_watcher::watch_library_folders,
+            get_build_info
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1987,5 +2072,47 @@ mod subtitle_tests {
             is_matching_external_subtitle("toy", Path::new("toystory.srt")),
             None
         );
+    }
+
+    #[test]
+    fn handles_version_bump_and_same_version_hotfix_updates() {
+        assert_eq!(
+            extract_remote_build_id(Some("Hotfix release. [build:abc123def456]")),
+            Some("abc123def456")
+        );
+        assert!(should_install_remote_update(
+            (0, 1, 3),
+            (0, 1, 4),
+            "abc123def456",
+            1000,
+            None,
+            None
+        ));
+        assert!(!should_install_remote_update(
+            (0, 1, 3),
+            (0, 1, 2),
+            "abc123def456",
+            1000,
+            None,
+            None
+        ));
+        // Same-version hotfix with newer remote build id
+        assert!(should_install_remote_update(
+            (0, 1, 3),
+            (0, 1, 3),
+            "abc123def456",
+            1000,
+            Some("Fix audio stall [build:fff999888777]"),
+            Some(1200)
+        ));
+        // Same-version already on exact same build id
+        assert!(!should_install_remote_update(
+            (0, 1, 3),
+            (0, 1, 3),
+            "abc123def456",
+            1000,
+            Some("Release notes [build:abc123def456]"),
+            Some(1200)
+        ));
     }
 }
