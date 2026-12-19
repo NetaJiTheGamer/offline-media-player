@@ -6325,15 +6325,21 @@ export default function App() {
         setAudioAnalysisMap((prev) => (prev[track.path] ? prev : { ...prev, [track.path]: cached }));
         return;
       }
-      analyzeAudioTrackBoundaries(track.path, toPlayableSrc(track.path), track.size_mb)
-        .then((res) => {
-          if (res) {
-            setAudioAnalysisMap((prev) => (prev[track.path] ? prev : { ...prev, [track.path]: res }));
-          }
-        })
-        .catch(() => { });
+      if (settings.musicLoudnessNorm === "off" && !settings.musicSilenceTrimming) return;
+      const targetPath = track.path;
+      const targetUrl = toPlayableSrc(track.path);
+      const targetSize = track.size_mb;
+      window.setTimeout(() => {
+        analyzeAudioTrackBoundaries(targetPath, targetUrl, targetSize)
+          .then((res) => {
+            if (res) {
+              setAudioAnalysisMap((prev) => (prev[targetPath] ? prev : { ...prev, [targetPath]: res }));
+            }
+          })
+          .catch(() => { });
+      }, 650);
     },
-    [audioAnalysisMap, isRemoteMediaUrl, toPlayableSrc]
+    [audioAnalysisMap, isRemoteMediaUrl, toPlayableSrc, settings.musicLoudnessNorm, settings.musicSilenceTrimming]
   );
 
   const cancelActiveTransition = useCallback(() => {
@@ -7051,6 +7057,13 @@ export default function App() {
   const nextUpVideo = manualVideoQueue[0] ?? sequentialNextUpVideo;
   const nextUpEpisode = nextUpVideo ? parseEpisodeKey(nextUpVideo.name) : null;
 
+  const getCoverSrc = useCallback((coverPath?: string | null, trackPath?: string) => {
+    if (!coverPath) return null;
+    const base = convertFileSrc(coverPath);
+    const ver = trackPath ? coverBustMap[trackPath] : undefined;
+    return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${ver}` : base;
+  }, [coverBustMap]);
+
   const toTransportPreview = useCallback(
     (item: MediaFile | null | undefined): TransportPreviewItem | null => {
       if (!item) return null;
@@ -7074,7 +7087,7 @@ export default function App() {
         kind: "audio",
       };
     },
-    [mediaCardMetaMap, thumbnails, audioMetaMap]
+    [mediaCardMetaMap, thumbnails, audioMetaMap, getCoverSrc]
   );
 
   const prevTrackPreviewItem = useMemo(() => peekPrevTrackItem(), [peekPrevTrackItem]);
@@ -7603,13 +7616,6 @@ export default function App() {
           : activeTrack
             ? "music"
             : null;
-
-  const getCoverSrc = useCallback((coverPath?: string | null, trackPath?: string) => {
-    if (!coverPath) return null;
-    const base = convertFileSrc(coverPath);
-    const ver = trackPath ? coverBustMap[trackPath] : undefined;
-    return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${ver}` : base;
-  }, [coverBustMap]);
 
   const activeTrackMeta = activeTrack ? audioMetaMap[activeTrack.path] : undefined;
   const smtcMusicArtwork = activeTrack

@@ -65,32 +65,40 @@ export function useMediaSession(options: MediaSessionOptions) {
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
 
-    if (!active || !title) {
-      navigator.mediaSession.metadata = null;
-      return;
-    }
+    try {
+      if (!active || !title) {
+        navigator.mediaSession.metadata = null;
+        return;
+      }
 
-    const artwork: MediaImage[] = [];
-    if (artworkUrl) {
-      artwork.push({ src: artworkUrl });
-    }
-    const fallbackLogo = resolveFallbackLogoUrl();
-    if (fallbackLogo && fallbackLogo !== artworkUrl) {
-      artwork.push({ src: fallbackLogo, sizes: "512x512", type: "image/png" });
-    }
+      const artwork: MediaImage[] = [];
+      if (artworkUrl) {
+        artwork.push({ src: artworkUrl });
+      }
+      const fallbackLogo = resolveFallbackLogoUrl();
+      if (fallbackLogo && fallbackLogo !== artworkUrl) {
+        artwork.push({ src: fallbackLogo, sizes: "512x512", type: "image/png" });
+      }
 
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title,
-      artist: artist || "VMP - Viper Media Player",
-      album: album || "VMP - Viper Media Player",
-      artwork,
-    });
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist: artist || "VMP - Viper Media Player",
+        album: album || "VMP - Viper Media Player",
+        artwork,
+      });
+    } catch {
+      // Ignore WebView2 MediaMetadata errors cleanly
+    }
   }, [active, title, artist, album, artworkUrl]);
 
   // Sync playback state (playing / paused / none)
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
-    navigator.mediaSession.playbackState = active ? playbackState : "none";
+    try {
+      navigator.mediaSession.playbackState = active ? playbackState : "none";
+    } catch {
+      // Ignore unsupported playbackState updates
+    }
   }, [active, playbackState]);
 
   // Sync timeline position & duration with SMTC

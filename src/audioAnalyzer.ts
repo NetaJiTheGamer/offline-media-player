@@ -177,12 +177,14 @@ export async function analyzeAudioTrackBoundaries(
   if (cached && cached.peaks && cached.peaks.length > 0) return cached;
   const inflight = pendingAnalyses.get(path);
   if (inflight) return inflight;
-  // Skip very large video files to stay instant & memory-light
-  if (sizeMb > 85 || !playableUrl) return null;
+  // Skip large files so standalone audio playback never contends on memory or decodeAudioData
+  if (sizeMb > 35 || !playableUrl) return null;
 
   const task = (async () => {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 8000) : null;
     try {
-      const resp = await fetch(playableUrl);
+      const resp = await fetch(playableUrl, controller ? { signal: controller.signal } : undefined);
       if (!resp.ok) return null;
       const buf = await resp.arrayBuffer();
       const AudioCtx =
@@ -201,6 +203,7 @@ export async function analyzeAudioTrackBoundaries(
     } catch {
       return null;
     } finally {
+      if (timer !== null) window.clearTimeout(timer);
       pendingAnalyses.delete(path);
     }
   })();
