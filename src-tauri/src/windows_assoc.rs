@@ -778,6 +778,24 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
+        if clean.is_file() {
+            let file_uri = format!("file://{}", clean.to_string_lossy());
+            let dbus_ok = std::process::Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--dest=org.freedesktop.FileManager1",
+                    "--type=method_call",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    &format!("array:string:{}", file_uri),
+                    "string:",
+                ])
+                .spawn()
+                .is_ok();
+            if dbus_ok {
+                return Ok(());
+            }
+        }
         let target_dir = if clean.is_dir() {
             clean.as_path()
         } else {

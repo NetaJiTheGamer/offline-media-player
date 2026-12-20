@@ -74,6 +74,7 @@ interface SidebarNavProps {
   onRemoveFolder: (folderPath: string) => void;
   onRevealFolder: (folderPath: string) => void;
   onSetFolderType: (folderPath: string, nextType: RegisteredFolderType) => void;
+  openInFileManagerLabel?: string;
 }
 
 function MostPlayedIcon({ size = 18 }: { size?: number }) {
@@ -139,6 +140,7 @@ export function SidebarNav({
   onRemoveFolder,
   onRevealFolder,
   onSetFolderType,
+  openInFileManagerLabel = "Open in File Explorer",
 }: SidebarNavProps) {
   const [flyout, setFlyout] = useState<"library" | "folders" | null>(null);
   const [folderMenu, setFolderMenu] = useState<{
@@ -808,7 +810,7 @@ export function SidebarNav({
               setFolderMenu(null);
             }}
           >
-            <FolderOpen size={14} /> Open in File Explorer
+            <FolderOpen size={14} /> {openInFileManagerLabel}
           </button>
           <div className="ctx-divider" />
           <div className="ctx-label">Classify Source</div>

@@ -2,7 +2,7 @@
   "name": "vmp-viper-media-player",
   "description": "VMP - Viper Media Player",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,8 +12,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "android:init": "tauri android init",
-    "android:dev": "tauri android dev",
-    "android:build": "tauri android build",
+    "android:dev": "node scripts/tauri-android.mjs dev",
+    "android:build": "node scripts/tauri-android.mjs build",
     "ios:init": "tauri ios init",
     "ios:dev": "tauri ios dev",
     "ios:build": "tauri ios build"

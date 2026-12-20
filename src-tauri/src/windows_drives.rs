@@ -2,7 +2,7 @@ use crate::{build_media_file, MediaFile};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -35,6 +35,7 @@ fn is_ignored_pc_scan_dir(name: &str) -> bool {
     matches!(
         lower.as_str(),
         "windows"
+            | "android"
             | "program files"
             | "program files (x86)"
             | "programdata"
@@ -63,6 +64,8 @@ fn is_ignored_pc_scan_dir(name: &str) -> bool {
             | "xboxgames"
             | "programw6432"
             | "common files"
+            | "lost+found"
+            | "thumbnails"
     )
 }
 
@@ -343,18 +346,129 @@ mod win {
     }
 
     pub fn enumerate_removable_drives() -> Vec<RemovableDrive> {
-        Vec::new()
+        let mut drives = Vec::new();
+        let mut seen = HashSet::new();
+
+        #[cfg(target_os = "android")]
+        {
+            if let Ok(entries) = std::fs::read_dir("/storage") {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let low = name.to_ascii_lowercase();
+                    if low == "self" || low == "emulated" || low.starts_with('.') {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let s = path.to_string_lossy().into_owned();
+                        if seen.insert(s.clone()) {
+                            drives.push(RemovableDrive {
+                                path: s,
+                                letter: "SD".to_string(),
+                                label: format!("External Storage ({})", name),
+                                drive_type: "removable".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(entries) = std::fs::read_dir("/Volumes") {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let low = name.to_ascii_lowercase();
+                    if low == "macintosh hd" || low.starts_with('.') || low == "preboot" || low == "recovery" {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let s = path.to_string_lossy().into_owned();
+                        if seen.insert(s.clone()) {
+                            drives.push(RemovableDrive {
+                                path: s,
+                                letter: "VOL".to_string(),
+                                label: name,
+                                drive_type: "usb".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let user = std::env::var("USER").unwrap_or_default();
+            let mut bases = vec![
+                std::path::PathBuf::from("/media"),
+                std::path::PathBuf::from("/run/media"),
+                std::path::PathBuf::from("/mnt"),
+            ];
+            if !user.is_empty() {
+                bases.push(std::path::PathBuf::from(format!("/media/{}", user)));
+                bases.push(std::path::PathBuf::from(format!("/run/media/{}", user)));
+            }
+            for base in bases {
+                if let Ok(entries) = std::fs::read_dir(&base) {
+                    for entry in entries.filter_map(|e| e.ok()) {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !user.is_empty() && name == user && (base.ends_with("media")) {
+                            continue;
+                        }
+                        let path = entry.path();
+                        if path.is_dir() {
+                            let s = path.to_string_lossy().into_owned();
+                            if seen.insert(s.clone()) {
+                                drives.push(RemovableDrive {
+                                    path: s,
+                                    letter: "MNT".to_string(),
+                                    label: name,
+                                    drive_type: "usb".to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = (&mut drives, &mut seen);
+        drives
     }
+
     pub fn enumerate_all_drive_roots() -> Vec<String> {
         let mut roots: Vec<String> = Vec::new();
 
         #[cfg(target_os = "android")]
         {
-            for sub in ["Music", "Movies", "Download", "Downloads", "DCIM", "Podcasts", "Audiobooks", "Videos"] {
+            for sub in [
+                "Music",
+                "Movies",
+                "Download",
+                "Downloads",
+                "DCIM",
+                "Pictures",
+                "Podcasts",
+                "Audiobooks",
+                "Videos",
+                "Recordings",
+                "Documents",
+            ] {
                 push_existing_dir(&mut roots, std::path::PathBuf::from(format!("/storage/emulated/0/{}", sub)));
+                push_existing_dir(&mut roots, std::path::PathBuf::from(format!("/sdcard/{}", sub)));
             }
-            if roots.is_empty() {
-                push_existing_dir(&mut roots, std::path::PathBuf::from("/storage/emulated/0"));
+            push_existing_dir(&mut roots, std::path::PathBuf::from("/storage/emulated/0"));
+            push_existing_dir(&mut roots, std::path::PathBuf::from("/sdcard"));
+            if let Ok(entries) = std::fs::read_dir("/storage") {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if name != "self" && name != "emulated" && !name.starts_with('.') {
+                        push_existing_dir(&mut roots, entry.path());
+                    }
+                }
             }
         }
 
@@ -363,11 +477,20 @@ mod win {
             if let Ok(home) = std::env::var("HOME") {
                 let base = std::path::PathBuf::from(home);
                 push_existing_dir(&mut roots, base.join("Documents"));
+                push_existing_dir(&mut roots, base.join("Inbox"));
+                push_existing_dir(&mut roots, base.join("Library"));
             }
         }
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
+            for env_key in ["XDG_VIDEOS_DIR", "XDG_MUSIC_DIR", "XDG_DOWNLOAD_DIR"] {
+                if let Ok(val) = std::env::var(env_key) {
+                    if !val.trim().is_empty() {
+                        push_existing_dir(&mut roots, std::path::PathBuf::from(val));
+                    }
+                }
+            }
             if let Ok(home) = std::env::var("HOME") {
                 let base = std::path::PathBuf::from(&home);
                 for sub in ["Videos", "Movies", "Music", "Downloads", "Pictures", "Desktop"] {
@@ -384,6 +507,7 @@ mod win {
             #[cfg(target_os = "linux")]
             {
                 push_existing_dir(&mut roots, std::path::PathBuf::from("/media"));
+                push_existing_dir(&mut roots, std::path::PathBuf::from("/run/media"));
                 push_existing_dir(&mut roots, std::path::PathBuf::from("/mnt"));
             }
         }
@@ -472,11 +596,150 @@ pub(crate) fn scan_pc_roots(roots: &[String]) -> FullPcMediaScan {
     }
 }
 
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct AndroidMediaStoreRow {
+    path: String,
+    kind: Option<String>,
+    size: Option<u64>,
+    added_at: Option<i64>,
+}
+
+#[cfg(target_os = "android")]
+fn merge_android_mediastore_cache(app: &AppHandle, result: &mut FullPcMediaScan) {
+    let mut seen: HashSet<String> = result
+        .files
+        .iter()
+        .map(|f| f.path.to_ascii_lowercase())
+        .collect();
+    let mut folder_set: BTreeSet<String> = result.folder_paths.iter().cloned().collect();
+
+    let mut candidates = Vec::new();
+    if let Ok(dir) = app.path().app_data_dir() {
+        candidates.push(dir.join("vmp_android_mediastore.json"));
+    }
+    if let Ok(dir) = app.path().app_cache_dir() {
+        candidates.push(dir.join("vmp_android_mediastore.json"));
+    }
+    candidates.push(std::path::PathBuf::from(
+        "/data/user/0/com.vmp.mediaplayer/files/vmp_android_mediastore.json",
+    ));
+
+    for cand in candidates {
+        let Ok(raw) = std::fs::read_to_string(&cand) else {
+            continue;
+        };
+        let Ok(rows) = serde_json::from_str::<Vec<AndroidMediaStoreRow>>(&raw) else {
+            continue;
+        };
+        for row in rows {
+            let trimmed = row.path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            let p = Path::new(trimmed);
+            let media_opt = build_media_file(p).or_else(|| {
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_uppercase())
+                    .unwrap_or_default();
+                if ext.is_empty() {
+                    return None;
+                }
+                let ext_low = ext.to_ascii_lowercase();
+                let kind = if crate::VIDEO_EXTS.contains(&ext_low.as_str()) {
+                    "video".to_string()
+                } else if crate::AUDIO_EXTS.contains(&ext_low.as_str()) {
+                    "audio".to_string()
+                } else if let Some(k) = row.kind.as_deref() {
+                    k.to_string()
+                } else {
+                    return None;
+                };
+                let name = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(trimmed)
+                    .to_string();
+                let folder = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Device")
+                    .to_string();
+                let size_mb = ((row.size.unwrap_or(0) as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+                Some(MediaFile {
+                    path: trimmed.to_string(),
+                    name,
+                    folder,
+                    ext,
+                    kind,
+                    size_mb,
+                    added_at: row.added_at.unwrap_or(0).max(0) as u64,
+                })
+            });
+
+            if let Some(mf) = media_opt {
+                if let Some(parent_dir) = p.parent() {
+                    let parent_str = parent_dir.to_string_lossy().into_owned();
+                    if !parent_str.trim().is_empty() {
+                        folder_set.insert(parent_str);
+                    }
+                }
+                result.files.push(mf);
+            }
+        }
+        break;
+    }
+
+    result.files.sort_by(|a, b| {
+        a.folder
+            .to_ascii_lowercase()
+            .cmp(&b.folder.to_ascii_lowercase())
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    result.folder_paths = folder_set.into_iter().collect();
+}
+
 #[tauri::command]
-pub async fn scan_full_pc_media() -> FullPcMediaScan {
+pub async fn scan_full_pc_media(app: AppHandle) -> FullPcMediaScan {
     tauri::async_runtime::spawn_blocking(move || {
-        let roots = win::enumerate_all_drive_roots();
-        scan_pc_roots(&roots)
+        let mut roots = win::enumerate_all_drive_roots();
+        if let Ok(doc_dir) = app.path().document_dir() {
+            let s = doc_dir.to_string_lossy().into_owned();
+            if !roots.contains(&s) && doc_dir.exists() {
+                roots.push(s);
+            }
+        }
+        if let Ok(video_dir) = app.path().video_dir() {
+            let s = video_dir.to_string_lossy().into_owned();
+            if !roots.contains(&s) && video_dir.exists() {
+                roots.push(s);
+            }
+        }
+        if let Ok(audio_dir) = app.path().audio_dir() {
+            let s = audio_dir.to_string_lossy().into_owned();
+            if !roots.contains(&s) && audio_dir.exists() {
+                roots.push(s);
+            }
+        }
+        if let Ok(dl_dir) = app.path().download_dir() {
+            let s = dl_dir.to_string_lossy().into_owned();
+            if !roots.contains(&s) && dl_dir.exists() {
+                roots.push(s);
+            }
+        }
+        let mut scan = scan_pc_roots(&roots);
+        #[cfg(target_os = "android")]
+        merge_android_mediastore_cache(&app, &mut scan);
+        let _ = &app;
+        scan
     })
     .await
     .unwrap_or(FullPcMediaScan {

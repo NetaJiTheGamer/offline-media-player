@@ -14341,38 +14341,55 @@ body {
   color: var(--accent, #ffffff);
 }
 
+.mobile-card-more-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(12, 12, 14, 0.78);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 4;
+}
+
 @media (max-width: 780px) {
-  .nav-sidebar {
+  .workspace-shell:not(.mobile-drawer-open) .nav-sidebar {
     width: 64px;
     padding: 10px 8px 14px;
   }
 
-  .nav-sidebar .nav-item-label,
-  .nav-sidebar .nav-library-chev {
+  .workspace-shell:not(.mobile-drawer-open) .nav-sidebar .nav-item-label,
+  .workspace-shell:not(.mobile-drawer-open) .nav-sidebar .nav-library-chev {
     display: none;
   }
 
-  .nav-sidebar .nav-item {
+  .workspace-shell:not(.mobile-drawer-open) .nav-sidebar .nav-item {
     width: 46px;
     padding: 0;
     justify-content: center;
     margin: 0 auto;
   }
 
-  .nav-sidebar .nav-tree-branch {
+  .workspace-shell:not(.mobile-drawer-open) .nav-sidebar .nav-tree-branch {
     margin-left: 0;
     padding-left: 0;
     border-left: none;
   }
 
-  .player-bar {
-    grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.5fr) auto;
-    gap: 10px;
-    padding: 0 12px;
+  .workspace-shell.mobile-drawer-open .nav-sidebar {
+    width: min(84vw, 290px) !important;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
-  .bp-vol-range {
-    width: 58px;
+  .workspace-shell.mobile-drawer-open .nav-sidebar .nav-item-label,
+  .workspace-shell.mobile-drawer-open .nav-sidebar .nav-library-chev {
+    display: inline-flex !important;
   }
 }
 
@@ -16874,36 +16891,47 @@ body {
   }
 }
 
-/* Phone & Small Tablet Layout (<= 768px) */
+/* Phone & Small Tablet Layout (<= 768px) — Full Windows VMP Parity with Zero Hidden/Glitched Controls */
 @media (max-width: 768px) {
+  .app-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
   .topbar {
-    height: 50px;
-    padding: 0 10px;
-    gap: 8px;
-    grid-template-columns: auto minmax(120px, 1fr) auto;
+    height: auto;
+    min-height: calc(50px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 6px;
+    gap: 6px;
+    grid-template-columns: auto minmax(90px, 1fr) auto;
   }
 
   .topbar-left {
-    gap: 6px;
+    gap: 4px;
+  }
+
+  .topbar-nav-btn {
+    width: 28px;
+    height: 28px;
   }
 
   .topbar-center {
-    gap: 6px;
+    gap: 5px;
   }
 
   .topbar-home-btn {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
 
   .search-box input {
     height: 34px;
-    padding: 0 34px 0 34px;
+    padding: 0 28px 0 32px;
     font-size: 12.5px;
   }
 
   .search-icon {
-    left: 11px;
+    left: 10px;
   }
 
   .search-popup {
@@ -16911,23 +16939,41 @@ body {
     left: 10px;
     right: 10px;
     top: calc(54px + env(safe-area-inset-top, 0px));
-    max-height: calc(100vh - 180px);
+    max-height: calc(100dvh - 180px);
   }
 
-  .tab-strip,
-  .command-bar {
+  .tab-strip {
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
 
-  .tab-strip::-webkit-scrollbar,
-  .command-bar::-webkit-scrollbar {
+  .tab-strip::-webkit-scrollbar {
     display: none;
   }
 
+  /* Wrap command-bar on narrow viewports so Sort & View dropdowns never clip inside scroll overflow */
+  .command-bar {
+    flex-wrap: wrap;
+    overflow: visible;
+    height: auto;
+    min-height: 40px;
+    padding: 5px 8px;
+    gap: 5px;
+  }
+
   .tab-strip-item {
-    max-width: 148px;
+    max-width: 152px;
+    flex-shrink: 0;
+  }
+
+  .cmd-bar-group {
+    flex-shrink: 0;
+  }
+
+  .cmd-bar-right {
+    margin-left: auto;
+    flex-wrap: wrap;
   }
 
   .workspace-shell {
@@ -16940,9 +16986,8 @@ body {
     top: 0;
     left: 0;
     bottom: 0;
-    width: min(82vw, 290px);
-    padding-top: calc(14px + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    width: min(84vw, 290px);
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px));
     z-index: 680;
     border-radius: 0 14px 14px 0;
     transform: translateX(-108%);
@@ -16963,6 +17008,35 @@ body {
   .content-pane.home-content-mode,
   .content-pane.music-mode {
     padding: 12px;
+  }
+
+  .music-pl-hero {
+    padding: 16px 14px 18px;
+  }
+
+  .music-pl-hero-content {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .music-pl-cover-box {
+    width: 136px;
+    height: 136px;
+  }
+
+  .music-pl-body {
+    padding: 4px 12px 24px;
+  }
+
+  .dsp-header-bar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .dsp-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
   }
 
   .media-grid {
@@ -16997,58 +17071,71 @@ body {
     position: fixed;
     left: 8px;
     right: 8px;
-    bottom: calc(126px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(148px + env(safe-area-inset-bottom, 0px));
     width: auto;
     max-width: none;
-    max-height: 54vh;
+    max-height: 54dvh;
     z-index: 660;
     border-radius: 14px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8);
   }
 
-  /* Compact Mobile Playback Bar */
+  /* Full Windows Bottom Playback Bar laid out cleanly on two compact rows */
   .player-bar {
     position: relative;
     height: auto;
-    min-height: 58px;
-    padding: 8px 12px;
-    gap: 10px;
-    display: flex;
+    min-height: 0;
+    padding: 8px 10px 8px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto;
+    row-gap: 6px;
+    column-gap: 6px;
     align-items: center;
-    justify-content: space-between;
   }
 
   .player-bar .player-left {
-    flex: 1;
+    grid-column: 1;
+    grid-row: 1;
     min-width: 0;
   }
 
   .player-bar .player-center {
-    flex: 0 0 auto;
-    width: auto;
-    max-width: none;
-  }
-
-  .player-bar .player-center .scrubber {
-    display: none;
+    display: contents;
   }
 
   .player-bar .player-center .player-controls {
-    gap: 4px;
+    grid-column: 2;
+    grid-row: 1;
+    gap: 2px;
   }
 
-  .player-bar .ctrl-btn[aria-label="Shuffle"],
-  .player-bar .ctrl-btn[aria-label="Repeat"],
-  .player-bar .ctrl-btn[aria-label="Audio output device"],
-  .player-bar .ctrl-btn[aria-label="Mini-player"],
-  .player-bar .bp-volume-group {
-    display: none;
+  .player-bar .player-center .scrubber {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
   }
 
   .player-bar .player-right {
+    grid-column: 3;
+    grid-row: 1;
     flex: 0 0 auto;
     width: auto;
     gap: 2px;
+    max-width: 34vw;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .player-bar .player-right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .player-bar .bp-vol-range {
+    width: 48px;
   }
 
   .player-bar .mini-sub {
@@ -17061,7 +17148,7 @@ body {
     align-items: center;
     background: var(--bg-sidebar, #121212);
     border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px));
     flex-shrink: 0;
     z-index: 640;
   }
@@ -17094,7 +17181,7 @@ body {
     color: var(--yt-red);
   }
 
-  /* Responsive Settings, Drawers & Modals on Mobile */
+  /* Responsive Settings, Equalizer, Drawers & Modals on Mobile */
   .fs-settings-header {
     flex-wrap: wrap;
     gap: 10px;
@@ -17140,9 +17227,11 @@ body {
   .stream-modal,
   .converter-modal,
   .pc-scan-modal,
-  .update-modal {
+  .update-modal,
+  .codec-modal {
     width: calc(100vw - 20px);
     max-width: none;
+    max-height: calc(100dvh - 28px);
   }
 
   .silent-installer-card,
@@ -17152,10 +17241,15 @@ body {
     left: 10px;
     right: 10px;
     width: auto;
-    bottom: calc(128px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(150px + env(safe-area-inset-bottom, 0px));
   }
 
   /* Responsive Video Player Controls & Drawers on Mobile */
+  .watch-layout {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
   .ytp-controls-row {
     gap: 4px;
     flex-wrap: wrap;
@@ -17175,17 +17269,19 @@ body {
     bottom: 0;
     width: 100%;
     max-width: none;
-    max-height: 78vh;
+    max-height: 78dvh;
     border-radius: 16px 16px 0 0;
     z-index: 720;
   }
 }
 
-@media (max-width: 520px) {
-  .topbar-nav-arrows {
+@media (max-width: 640px) {
+  .search-kbd-badge {
     display: none;
   }
+}
 
+@media (max-width: 520px) {
   .media-grid,
   .home-uniform-video-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -17199,8 +17295,234 @@ body {
     width: 34px;
     height: 34px;
   }
+}
 
-  .player-bar .ctrl-btn[aria-label="Previous"] {
+/* Unified Dark Touch Action Sheet (mobile long-press / More button) */
+.m3-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 820;
+  background: rgba(0, 0, 0, 0.68);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.m3-bottom-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 78dvh;
+  background: var(--bg-popover, #18181b);
+  color: var(--text, #ffffff);
+  border-radius: 16px 16px 0 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  padding: 10px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+}
+
+.m3-sheet-drag-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  margin: 2px auto 12px;
+}
+
+.m3-sheet-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 4px 12px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.m3-sheet-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: #27272e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.m3-sheet-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m3-sheet-title-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.m3-sheet-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m3-sheet-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted, #a1a1aa);
+}
+
+.m3-sheet-actions {
+  overflow-y: auto;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.m3-sheet-action-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text, #ffffff);
+  font-size: 0.92rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m3-sheet-action-row:hover,
+.m3-sheet-action-row:active {
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.09));
+}
+
+.m3-sheet-action-row.danger {
+  color: #f87171;
+}
+
+.m3-sheet-action-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted, #a1a1aa);
+}
+
+.m3-sheet-action-row.danger .m3-sheet-action-ico {
+  color: #f87171;
+}
+
+.m3-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #a1a1aa);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Responsive Playlist Table Columns */
+@media (max-width: 960px) {
+  .music-pl-thead,
+  .music-pl-row {
+    grid-template-columns: 36px minmax(180px, 2fr) minmax(105px, 1fr) 88px;
+    gap: 10px;
+  }
+
+  .music-pl-th.added,
+  .music-pl-cell.added {
     display: none;
   }
+}
+
+@media (max-width: 680px) {
+  .music-pl-thead,
+  .music-pl-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 7px 8px;
+  }
+
+  .music-pl-th.album,
+  .music-pl-cell.album {
+    display: none;
+  }
+}
+
+/* Shared VMP Single-UI Subtle OS-Specific Window & Typography Adaptations */
+.mac-traffic-lights {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.mac-tl-btn {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 0.5px solid rgba(0, 0, 0, 0.35);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.15s ease, color 0.12s ease;
+}
+
+.mac-tl-btn.close {
+  background: #ff5f57;
+}
+
+.mac-tl-btn.minimize {
+  background: #febc2e;
+}
+
+.mac-tl-btn.zoom {
+  background: #28c840;
+}
+
+.mac-traffic-lights:hover .mac-tl-btn {
+  color: rgba(20, 20, 20, 0.85);
+}
+
+.mac-tl-btn:active {
+  filter: brightness(0.85);
+  transform: scale(0.92);
+}
+
+.app-shell.platform-macos {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", sans-serif;
+}
+
+.app-shell.platform-linux .titlebar-win-controls {
+  gap: 6px;
+}
+
+.app-shell.platform-linux .titlebar-win-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.app-shell.is-mobile-device .ctrl-btn,
+.app-shell.is-mobile-device .cmd-bar-btn,
+.app-shell.is-mobile-device .topbar-home-btn,
+.app-shell.is-mobile-device .settings-gear-btn,
+.app-shell.is-mobile-device .mode-toggle-btn {
+  min-width: 34px;
+  min-height: 34px;
 }

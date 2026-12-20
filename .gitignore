@@ -18,7 +18,12 @@ dist-ssr
 
 # Tauri & bundled binaries
 src-tauri/target
+src-tauri/gen/android
+src-tauri/gen/apple
 src-tauri/resources/*.exe
+src-tauri/resources/ffmpeg
+src-tauri/resources/ffprobe
+local-all-installers
 .cargo/
 
 # Editor directories and files

@@ -14,8 +14,21 @@ import {
   Copy, Pencil, ChevronLeft, ChevronRight, ChevronDown, Star, Tag, Plus, Clock,
   Mic2, ListPlus, ListOrdered, ListVideo, Download, List, ClipboardPaste,
   FileAudio, MinusCircle, ExternalLink, CheckCircle2, Keyboard, HardDrive, RefreshCw, History, Timer, Gauge, Wrench, Info, Pin, Globe, Coffee, Video, Link2, ArrowLeftRight, Scissors, FileText, Edit3, Save, RotateCw, LayoutGrid, FolderInput, User, Disc, PanelRight, Palette, Square, Image as ImageIcon, Check, FolderOpen,
-  Home, Minus, SquareMousePointer, ArrowDownWideNarrow, Zap, ShieldCheck, Menu,
+  Home, Minus, SquareMousePointer, ArrowDownWideNarrow, Zap, ShieldCheck, Menu, MoreVertical,
 } from "lucide-react";
+import {
+  VmpPlatform,
+  normalizePlatformName,
+  resolveVmpPlatform,
+  getPlatformCapabilities,
+  getPlatformCopy,
+  formatPlatformShortcut,
+  formatShortcutLabel,
+  getPreviewPlatformOverride,
+  setPreviewPlatformOverride,
+} from "./platform/platformConfig";
+import type { MobileActionSheetState } from "./platform/mobileShellTypes";
+import { AndroidActionSheet } from "./platforms/android/AndroidActionSheet";
 import {
   extractDominantCoverColors,
   clearCoverColorCacheForUrl,
@@ -1446,6 +1459,13 @@ export default function App() {
     typeof window !== "undefined" ? window.innerWidth <= 768 : false
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [previewPlatformOverride, setPreviewPlatformOverrideState] = useState<VmpPlatform | null>(() =>
+    getPreviewPlatformOverride()
+  );
+  const activePlatform: VmpPlatform = previewPlatformOverride || resolveVmpPlatform(platformInfo.os);
+  const platformCaps = useMemo(() => getPlatformCapabilities(activePlatform), [activePlatform]);
+  const platformCopy = useMemo(() => getPlatformCopy(activePlatform), [activePlatform]);
+  const [mobileActionSheet, setMobileActionSheet] = useState<MobileActionSheetState | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -3214,6 +3234,23 @@ export default function App() {
       autoAddedFilesCount: 0,
     });
     try {
+      const androidBridge = (window as unknown as {
+        VmpAndroid?: {
+          requestMediaPermissionsAndSync?: () => void;
+          syncMediaStoreNow?: () => number;
+          hasMediaPermissions?: () => boolean;
+        };
+      }).VmpAndroid;
+      if (androidBridge) {
+        try {
+          if (source === "manual" && androidBridge.hasMediaPermissions && !androidBridge.hasMediaPermissions()) {
+            androidBridge.requestMediaPermissionsAndSync?.();
+          }
+          androidBridge.syncMediaStoreNow?.();
+        } catch {
+          // ignore bridge timing issues
+        }
+      }
       const res = await invoke<{ files: MediaFile[]; folder_paths: string[] }>("scan_full_pc_media");
       const foundFiles = Array.isArray(res?.files) ? res.files : [];
       const foundFolders = Array.isArray(res?.folder_paths) ? res.folder_paths : [];
@@ -3286,9 +3323,21 @@ export default function App() {
       });
     } catch {
       setPcScanModal(null);
-      showQueueToast("Auto Scan Failed", "Could not complete PC media scan.");
+      showQueueToast("Auto Scan Failed", `Could not complete ${platformCopy.osDisplayName} media scan.`);
     }
-  }, [showQueueToast]);
+  }, [platformCopy.osDisplayName, showQueueToast]);
+
+  // Re-run Android scan automatically once runtime storage permissions are granted
+  useEffect(() => {
+    if (IS_BROWSER_PREVIEW) return;
+    const onPermGranted = () => {
+      if (foldersRef.current.length === 0) {
+        void runPcAutoScan("first_install");
+      }
+    };
+    window.addEventListener("vmp-android-permissions-granted", onPermGranted);
+    return () => window.removeEventListener("vmp-android-permissions-granted", onPermGranted);
+  }, [runPcAutoScan]);
 
   // Run full-PC automatic scan ONLY once on first install (not on every app launch)
   useEffect(() => {
@@ -4497,15 +4546,23 @@ export default function App() {
   const openInExplorerForPath = useCallback(async (targetPath: string) => {
     if (!targetPath) return;
     if (IS_BROWSER_PREVIEW) {
-      showSaveToast("Open in File Explorer (Preview)", targetPath);
+      showSaveToast(`${platformCopy.openInFileManager} (Preview)`, targetPath);
+      return;
+    }
+    if (platformCaps.isMobile) {
+      const sep = Math.max(targetPath.lastIndexOf("/"), targetPath.lastIndexOf("\\"));
+      const parentDir = sep > 0 ? targetPath.slice(0, sep) : targetPath;
+      setNavDestination("folders");
+      setActiveDiskDirPath(parentDir);
+      showSaveToast("Device Location", targetPath);
       return;
     }
     try {
       await invoke("reveal_in_explorer", { path: targetPath });
     } catch (err) {
-      alert(`Could not open in File Explorer:\n${String(err)}`);
+      alert(`Could not open in ${platformCopy.fileManagerName}:\n${String(err)}`);
     }
-  }, [showSaveToast]);
+  }, [platformCaps.isMobile, platformCopy.fileManagerName, platformCopy.openInFileManager, showSaveToast]);
 
   const applySingleMediaRename = useCallback((oldPath: string, renamed: MediaFile) => {
     const oldLow = oldPath.toLowerCase();
@@ -9280,6 +9337,194 @@ export default function App() {
     );
   };
 
+  const openMobileActionSheetForMedia = useCallback(
+    (item: MediaFile) => {
+      const art =
+        item.kind === "audio"
+          ? audioMetaMap[item.path]?.cover_path
+            ? getCoverSrc(audioMetaMap[item.path].cover_path, item.path)
+            : null
+          : item.kind === "video"
+            ? getVideoThumbUrl(item.path)
+            : null;
+      const title =
+        item.kind === "audio"
+          ? audioMetaMap[item.path]?.title?.trim() || item.name
+          : item.name;
+      const isFav = starredIds.includes(item.path) || likedPaths.includes(item.path);
+      const actions: MobileActionSheetState["actions"] = [];
+
+      if (item.kind === "video") {
+        actions.push({
+          id: "play",
+          label: "Play Video",
+          icon: <Play size={16} />,
+          onClick: () => playVideo(item, 0, Boolean(activeUsbDrive)),
+        });
+        actions.push({
+          id: "audio-only",
+          label: "Play as Audio-Only",
+          icon: <FileAudio size={16} />,
+          onClick: () => {
+            setMode("music");
+            playTrack(item);
+          },
+        });
+      } else if (item.kind === "audio") {
+        actions.push({
+          id: "play",
+          label: "Play Track",
+          icon: <Play size={16} />,
+          onClick: () => playTrack(item),
+        });
+      }
+
+      if (item.kind !== "other") {
+        actions.push({
+          id: "queue",
+          label: "Add to Queue",
+          icon: <ListPlus size={16} />,
+          onClick: () => enqueueViaMiddleClick([item], item.name, item.kind === "audio" ? "music" : "video"),
+        });
+      }
+
+      if (playlists.length > 0 && item.kind !== "other") {
+        actions.push({
+          id: "playlist",
+          label: `Add to "${playlists[0].name}"`,
+          icon: <ListMusic size={16} />,
+          onClick: () => addTrackToPlaylist(playlists[0].id, item.path),
+        });
+      }
+
+      actions.push({
+        id: "fav",
+        label: isFav ? "Remove from Favorites" : "Add to Favorites",
+        icon: <Star size={16} />,
+        onClick: () => {
+          toggleStar(item.path);
+          if (item.kind === "audio") toggleLike(item.path);
+        },
+      });
+
+      if (item.kind === "audio") {
+        actions.push({
+          id: "meta",
+          label: "Edit ID3 Tags & Cover Art",
+          icon: <Pencil size={16} />,
+          onClick: () => openMetadataEditor([item]),
+        });
+      }
+
+      actions.push({
+        id: "rename",
+        label: "Rename File",
+        icon: <Edit3 size={16} />,
+        onClick: () =>
+          startInlineRename({
+            key: `vid:${item.path}`,
+            kind: "mediaFile",
+            value: item.name,
+            mediaItem: item,
+          }),
+      });
+
+      actions.push({
+        id: "reveal",
+        label: platformCopy.openInFileManager,
+        icon: <FolderOpen size={16} />,
+        onClick: () => openInExplorerForPath(item.path),
+      });
+
+      actions.push({
+        id: "info",
+        label: "Properties / Codec Info",
+        icon: <Info size={16} />,
+        onClick: () => openMediaInfoInspector(item),
+      });
+
+      if (!activeUsbDrive) {
+        actions.push({
+          id: "remove",
+          label: "Remove from App",
+          icon: <Trash2 size={16} />,
+          danger: true,
+          onClick: () => {
+            if (item.kind === "video") handleRemoveVideoFromApp(item);
+            else handleRemoveTrackFromApp(item);
+          },
+        });
+      }
+
+      setMobileActionSheet({
+        title,
+        subtitle: `${item.folder} • ${item.ext.toUpperCase()} • ${item.size_mb} MB`,
+        artworkUrl: art,
+        actions,
+      });
+    },
+    [
+      activeUsbDrive,
+      addTrackToPlaylist,
+      audioMetaMap,
+      enqueueViaMiddleClick,
+      getCoverSrc,
+      getVideoThumbUrl,
+      handleRemoveTrackFromApp,
+      handleRemoveVideoFromApp,
+      likedPaths,
+      openInExplorerForPath,
+      openMediaInfoInspector,
+      openMetadataEditor,
+      platformCopy.openInFileManager,
+      playTrack,
+      playVideo,
+      playlists,
+      starredIds,
+      startInlineRename,
+      toggleLike,
+      toggleStar,
+    ]
+  );
+
+  const openMobileActionSheetForFolder = useCallback(
+    (fld: SidebarFolderEntry) => {
+      setMobileActionSheet({
+        title: fld.name,
+        subtitle: `${fld.path} • ${fld.mediaCount} item${fld.mediaCount === 1 ? "" : "s"}`,
+        isFolder: true,
+        actions: [
+          {
+            id: "open",
+            label: "Open Folder",
+            icon: <FolderOpen size={16} />,
+            onClick: () => openRegisteredFolder(fld),
+          },
+          {
+            id: "rescan",
+            label: "Rescan Folder",
+            icon: <RefreshCw size={16} />,
+            onClick: () => rescanRegisteredFolder(fld.path),
+          },
+          {
+            id: "reveal",
+            label: platformCopy.openInFileManager,
+            icon: <ExternalLink size={16} />,
+            onClick: () => openInExplorerForPath(fld.path),
+          },
+          {
+            id: "remove",
+            label: "Remove Folder from App",
+            icon: <Trash2 size={16} />,
+            danger: true,
+            onClick: () => removeRegisteredFolder(fld.path),
+          },
+        ],
+      });
+    },
+    [openInExplorerForPath, openRegisteredFolder, platformCopy.openInFileManager, removeRegisteredFolder, rescanRegisteredFolder]
+  );
+
   const renderExplorerListRow = (item: MediaFile) => {
     const itemKey = `vid:${item.path}`;
     const isSelected = selectedVideoKeys.includes(itemKey);
@@ -9392,6 +9637,20 @@ export default function App() {
         >
           <Heart size={14} fill={isFav ? "currentColor" : "none"} />
         </button>
+        {platformCaps.isMobile && (
+          <button
+            type="button"
+            className="media-list-fav mobile-more-action"
+            title="More options"
+            aria-label="More options"
+            onClick={(e) => {
+              e.stopPropagation();
+              openMobileActionSheetForMedia(item);
+            }}
+          >
+            <MoreVertical size={15} />
+          </button>
+        )}
       </div>
     );
   };
@@ -9500,6 +9759,20 @@ export default function App() {
           )}
           {item.kind === "video" && renderVideoPreviewOverlay(item)}
           {knownDur > 0 && <span className="media-dur-badge">{formatTime(knownDur)}</span>}
+          {platformCaps.isMobile && (
+            <button
+              type="button"
+              className="mobile-card-more-btn"
+              title="More options"
+              aria-label="More options"
+              onClick={(e) => {
+                e.stopPropagation();
+                openMobileActionSheetForMedia(item);
+              }}
+            >
+              <MoreVertical size={15} />
+            </button>
+          )}
         </div>
         <div className="media-card-body">
           <div className="media-title" title={displayName}>
@@ -9521,7 +9794,7 @@ export default function App() {
     );
 
   return (
-    <div className={`app-shell ${navDestination === "home" ? "mode-home" : `mode-${mode}`} platform-${platformInfo.os} ${platformInfo.is_mobile ? "is-mobile-device" : "is-desktop-device"} ${isNarrowViewport ? "is-narrow-viewport" : ""} ${compactMiniPlayer ? "compact-mini-shell" : ""} ${windowMaximized ? "window-maximized" : ""}`}>
+    <div className={`app-shell ${navDestination === "home" ? "mode-home" : `mode-${mode}`} platform-${activePlatform} ${platformCaps.isMobile ? "is-mobile-device" : "is-desktop-device"} ${isNarrowViewport ? "is-narrow-viewport" : ""} ${compactMiniPlayer ? "compact-mini-shell" : ""} ${windowMaximized ? "window-maximized" : ""}`}>
       {!compactMiniPlayer && Boolean(settings.theme.bgImage) && (
         <div className="app-theme-bg-layer" aria-hidden="true" />
       )}
@@ -9549,10 +9822,41 @@ export default function App() {
                 <Menu size={18} />
               </button>
             )}
+            {activePlatform === "macos" && !platformCaps.isMobile && (
+              <div className="mac-traffic-lights" role="group" aria-label="Window controls">
+                <button
+                  type="button"
+                  className="mac-tl-btn close"
+                  onClick={handleWindowClose}
+                  title="Close (⌘W)"
+                  aria-label="Close"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+                <button
+                  type="button"
+                  className="mac-tl-btn minimize"
+                  onClick={handleWindowMinimize}
+                  title="Minimize (⌘M)"
+                  aria-label="Minimize"
+                >
+                  <span aria-hidden="true">−</span>
+                </button>
+                <button
+                  type="button"
+                  className="mac-tl-btn zoom"
+                  onClick={handleWindowToggleMaximize}
+                  title={windowMaximized ? "Exit Full Screen" : "Zoom Window"}
+                  aria-label={windowMaximized ? "Exit Full Screen" : "Zoom Window"}
+                >
+                  <span aria-hidden="true">+</span>
+                </button>
+              </div>
+            )}
             <button
               type="button"
               className="titlebar-logo-btn"
-              title="VMP - Viper Media Player"
+              title={platformCaps.isMobile ? "VMP" : "VMP - Viper Media Player"}
               onClick={handleNavigateHome}
             >
               <img src="/VMP_LOGO.png" alt="VMP Logo" className={`brand-logo ${mode}`} />
@@ -9564,7 +9868,7 @@ export default function App() {
                 disabled={!canUnifiedBack}
                 onClick={handleUnifiedBack}
                 aria-label="Back"
-                title="Back (Alt+Left)"
+                title={formatShortcutLabel("Back", "Alt+Left", activePlatform)}
               >
                 <ChevronLeft size={18} strokeWidth={2} />
               </button>
@@ -9574,7 +9878,7 @@ export default function App() {
                 disabled={!canUnifiedForward}
                 onClick={handleUnifiedForward}
                 aria-label="Forward"
-                title="Forward (Alt+Right)"
+                title={formatShortcutLabel("Forward", "Alt+Right", activePlatform)}
               >
                 <ChevronRight size={18} strokeWidth={2} />
               </button>
@@ -9657,9 +9961,9 @@ export default function App() {
                 >
                   <X size={14} />
                 </button>
-              ) : (
-                <kbd className="search-kbd-badge">Ctrl+K</kbd>
-              )}
+              ) : platformCopy.searchKbdHint ? (
+                <kbd className="search-kbd-badge">{platformCopy.searchKbdHint}</kbd>
+              ) : null}
               {topSearchOpen && search.trim().length > 0 && (
                 <div className="search-popup unified-search-popup">
                   <div className="search-popup-list" ref={topSearchListRef}>
@@ -9773,7 +10077,7 @@ export default function App() {
               <Settings size={17} />
               {availableUpdate && <span className="update-yellow-dot" aria-label="Update available" />}
             </button>
-            {!platformInfo.is_mobile && (
+            {!platformCaps.isMobile && activePlatform !== "macos" && (
               <>
                 <span className="titlebar-divider" aria-hidden="true" />
                 <div className="titlebar-win-controls" role="group" aria-label="Window controls">
@@ -9883,7 +10187,7 @@ export default function App() {
                 type="button"
                 className="tab-strip-add"
                 aria-label="New Tab"
-                title="New Tab (Ctrl+T)"
+                title={formatShortcutLabel("New Tab", "Ctrl+T", activePlatform)}
                 onClick={() => openWorkspaceTab()}
               >
                 <Plus size={15} />
@@ -9939,7 +10243,7 @@ export default function App() {
                   disabled={!unifiedHasSelection}
                   onClick={() => explorerHandlersRef.current.renameFocused()}
                   aria-label="Rename"
-                  title="Rename selected item (F2)"
+                  title={formatShortcutLabel("Rename selected item", "F2", activePlatform)}
                 >
                   <Pencil size={15} />
                 </button>
@@ -9949,7 +10253,7 @@ export default function App() {
                   disabled={!unifiedHasSelection}
                   onClick={() => confirmDeleteTargets(false)}
                   aria-label="Delete"
-                  title="Remove selected item (Del)"
+                  title={formatShortcutLabel("Remove selected item", "Del", activePlatform)}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -10110,7 +10414,7 @@ export default function App() {
                   type="button"
                   className={`cmd-bar-btn ${cmdSearchOpen || cmdSearchQuery ? "active" : ""}`}
                   aria-label="Search"
-                  title="Filter library (Ctrl+F)"
+                  title={formatShortcutLabel("Filter library", "Ctrl+F", activePlatform)}
                   onClick={() => {
                     setCmdSearchOpen((o) => {
                       const next = !o;
@@ -10134,7 +10438,7 @@ export default function App() {
                     }
                     handleCreateFolder();
                   }}
-                  title="Create New Folder (Ctrl+Shift+N)"
+                  title={formatShortcutLabel("Create New Folder", "Ctrl+Shift+N", activePlatform)}
                 >
                   <FolderPlus size={15} />
                   <span>New Folder</span>
@@ -10410,7 +10714,7 @@ export default function App() {
 
             {!compactMiniPlayer && !showFullWatchPage && (
               <div className={`workspace-shell ${queuePanelOpen || nowPlayingPanelOpen ? "with-queue" : ""} ${mobileDrawerOpen ? "mobile-drawer-open" : ""}`}>
-                {isNarrowViewport && mobileDrawerOpen && (
+                {(isNarrowViewport || platformCaps.isMobile) && mobileDrawerOpen && (
                   <div
                     className="mobile-sidebar-backdrop"
                     onClick={() => setMobileDrawerOpen(false)}
@@ -10434,26 +10738,26 @@ export default function App() {
                     count: pl.trackPaths.length,
                     kind: pl.kind === "video" ? "video" : "music",
                   }))}
-                  collapsed={isNarrowViewport ? false : sidebarCollapsed}
+                  collapsed={(isNarrowViewport || platformCaps.isMobile) ? false : sidebarCollapsed}
                   libraryOpen={sidebarLibraryOpen}
                   foldersOpen={sidebarFoldersOpen}
                   folders={sidebarFolderEntries}
                   onToggleCollapse={() => {
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                     else setSidebarCollapsed((c) => !c);
                   }}
                   onToggleLibrary={() => setSidebarLibraryOpen((o) => !o)}
                   onToggleFolders={() => setSidebarFoldersOpen((o) => !o)}
                   onSelect={(dest) => {
                     navigateToSection(dest);
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                   }}
                   onCreatePlaylist={() => {
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                     openCreatePlaylistDialog();
                   }}
                   onSelectPlaylist={(plId) => {
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                     const picked = playlists.find((p) => p.id === plId);
                     closeUsbDrive();
                     setActiveDiskDirPath(null);
@@ -10475,11 +10779,11 @@ export default function App() {
                     if (picked) handleDeleteUserPlaylist(picked);
                   }}
                   onAddFolder={() => {
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                     handleAddFolder();
                   }}
                   onOpenFolder={(fld) => {
-                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    if (isNarrowViewport || platformCaps.isMobile) setMobileDrawerOpen(false);
                     openRegisteredFolder(fld);
                   }}
                   onRescanFolder={rescanRegisteredFolder}
@@ -10489,6 +10793,7 @@ export default function App() {
                   onSetFolderType={(dirPath, nextType) => {
                     setRegisteredFolderTypes((prev) => ({ ...prev, [dirPath]: nextType }));
                   }}
+                  openInFileManagerLabel={platformCopy.openInFileManager}
                 />
 
                 <section
@@ -10958,6 +11263,9 @@ export default function App() {
                       onDeletePlaylist={handleDeleteUserPlaylist}
                       onReorderPlaylistTracks={handleReorderMusicPlaylistTracks}
                       onMiddleClickTrack={(track) => enqueueViaMiddleClick([track], undefined, "music")}
+                      showTouchMoreAction={platformCaps.isMobile}
+                      onTrackMoreActions={openMobileActionSheetForMedia}
+                      emptyLibraryHint={platformCopy.importMusicEmptyHint}
                     />
                   ) : navDestination === "folders" ? (
                     (() => {
@@ -11013,7 +11321,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       className="media-list-fav"
-                                      title="Open in File Explorer"
+                                      title={platformCopy.openInFileManager}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         openInExplorerForPath(fld.path);
@@ -11032,6 +11340,20 @@ export default function App() {
                                     >
                                       <Trash2 size={14} />
                                     </button>
+                                    {platformCaps.isMobile && (
+                                      <button
+                                        type="button"
+                                        className="media-list-fav mobile-more-action"
+                                        title="Folder options"
+                                        aria-label="Folder options"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openMobileActionSheetForFolder(fld);
+                                        }}
+                                      >
+                                        <MoreVertical size={15} />
+                                      </button>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -11057,7 +11379,7 @@ export default function App() {
                                         <button
                                           type="button"
                                           className="all-folder-act-btn"
-                                          title="Open in File Explorer"
+                                          title={platformCopy.openInFileManager}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             openInExplorerForPath(fld.path);
@@ -11076,6 +11398,20 @@ export default function App() {
                                         >
                                           <Trash2 size={13} />
                                         </button>
+                                        {platformCaps.isMobile && (
+                                          <button
+                                            type="button"
+                                            className="all-folder-act-btn"
+                                            title="Folder options"
+                                            aria-label="Folder options"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openMobileActionSheetForFolder(fld);
+                                            }}
+                                          >
+                                            <MoreVertical size={13} />
+                                          </button>
+                                        )}
                                       </div>
                                     </div>
                                     <div className="all-folder-name">{fld.name}</div>
@@ -12021,9 +12357,9 @@ export default function App() {
           )}
           <div className="ctx-divider" />
           <button className="ctx-item" onClick={() => { openMetadataEditor([contextMenu.track]); setContextMenu(null); }}><Pencil size={14} /> Edit ID3 Tags &amp; Cover Art</button>
-          <button className="ctx-item" onClick={() => { startInlineRename({ key: `trk:${contextMenu.track.path}`, kind: "mediaFile", value: contextMenu.track.name, mediaItem: contextMenu.track }); setContextMenu(null); }}><Pencil size={14} /> Rename File (F2)</button>
-          <button className="ctx-item" onClick={() => { openInExplorerForPath(contextMenu.track.path); setContextMenu(null); }}><FolderOpen size={14} /> Open in File Explorer</button>
-          <button className="ctx-item" onClick={() => { openMediaInfoInspector(contextMenu.track); setContextMenu(null); }}><Info size={14} /> Properties / Codec Info (Alt+Enter)</button>
+          <button className="ctx-item" onClick={() => { startInlineRename({ key: `trk:${contextMenu.track.path}`, kind: "mediaFile", value: contextMenu.track.name, mediaItem: contextMenu.track }); setContextMenu(null); }}><Pencil size={14} /> {formatShortcutLabel("Rename File", "F2", activePlatform)}</button>
+          <button className="ctx-item" onClick={() => { openInExplorerForPath(contextMenu.track.path); setContextMenu(null); }}><FolderOpen size={14} /> {platformCopy.openInFileManager}</button>
+          <button className="ctx-item" onClick={() => { openMediaInfoInspector(contextMenu.track); setContextMenu(null); }}><Info size={14} /> {formatShortcutLabel("Properties / Codec Info", "Alt+Enter", activePlatform)}</button>
           <button className="ctx-item" onClick={() => { openConverterTool(contextMenu.track.path, "extract_audio"); setContextMenu(null); }}><ArrowLeftRight size={14} /> Convert / Extract Audio</button>
           <button className="ctx-item" onClick={() => { handleLoadLrcFile(contextMenu.track); setContextMenu(null); }}><Mic2 size={14} /> Load Lyrics / Text File</button>
           <button className="ctx-item" onClick={() => { playTrack(contextMenu.track); setLyricsTab("studio"); setLyricsOpen(true); setContextMenu(null); }}><Edit3 size={14} /> Sync / Create Lyrics</button>
@@ -12031,7 +12367,7 @@ export default function App() {
           <button className="ctx-item" onClick={() => { setTagPickerFor({ id: contextMenu.track.path, name: contextMenu.track.name }); setContextMenu(null); }}><Tag size={14} /> Tags, Color &amp; Rating...</button>
           {renderQuickRatingColorControls(contextMenu.track.path, true)}
           <button className="ctx-item" onClick={() => { toggleLike(contextMenu.track.path); setContextMenu(null); }}><Heart size={14} /> {likedPaths.includes(contextMenu.track.path) ? "Unlike Song" : "Like Song"}</button>
-          <button className="ctx-item danger" onClick={() => { handleRemoveTrackFromApp(contextMenu.track); setContextMenu(null); }}><Trash2 size={14} /> Remove from App (Del)</button>
+          <button className="ctx-item danger" onClick={() => { handleRemoveTrackFromApp(contextMenu.track); setContextMenu(null); }}><Trash2 size={14} /> {formatShortcutLabel("Remove from App", "Del", activePlatform)}</button>
         </div>
       )}
 
@@ -12043,18 +12379,18 @@ export default function App() {
             return (
               <>
                 <button className="ctx-item" onClick={() => { navigateVideoFolder([...currentFolderPath, fld.id]); setVideoContextMenu(null); }}><FolderOpen size={14} /> Open Folder</button>
-                <button className="ctx-item" onClick={() => { startInlineRename({ key: `fld:${fld.id}`, kind: "appFolder", value: fld.name, folderId: fld.id }); setVideoContextMenu(null); }}><Pencil size={14} /> Rename Folder (F2)</button>
-                <button className="ctx-item" onClick={() => { setFocusedVideoTarget({ kind: "folder", folder: fld }); openExplorerProperties(); setVideoContextMenu(null); }}><Info size={14} /> Folder Properties (Alt+Enter)</button>
+                <button className="ctx-item" onClick={() => { startInlineRename({ key: `fld:${fld.id}`, kind: "appFolder", value: fld.name, folderId: fld.id }); setVideoContextMenu(null); }}><Pencil size={14} /> {formatShortcutLabel("Rename Folder", "F2", activePlatform)}</button>
+                <button className="ctx-item" onClick={() => { setFocusedVideoTarget({ kind: "folder", folder: fld }); openExplorerProperties(); setVideoContextMenu(null); }}><Info size={14} /> {formatShortcutLabel("Folder Properties", "Alt+Enter", activePlatform)}</button>
                 <div className="ctx-divider" />
                 <button className="ctx-item" onClick={() => { toggleStar(fld.id); setVideoContextMenu(null); }}><Star size={14} /> {isStarred ? "Unstar Folder" : "Star Folder"}</button>
                 <button className="ctx-item" onClick={() => { setTagPickerFor({ id: fld.id, name: fld.name }); setVideoContextMenu(null); }}><Tag size={14} /> Tags, Color &amp; Rating...</button>
                 {renderQuickRatingColorControls(fld.id, true)}
                 <button className="ctx-item" onClick={() => { handleCopyFolder(fld); setVideoContextMenu(null); }}><Copy size={14} /> Copy Folder</button>
                 {fld.videos[0] && (
-                  <button className="ctx-item" onClick={() => { openInExplorerForPath(fld.videos[0].path); setVideoContextMenu(null); }}><ExternalLink size={14} /> Open First Video in Explorer</button>
+                  <button className="ctx-item" onClick={() => { openInExplorerForPath(fld.videos[0].path); setVideoContextMenu(null); }}><ExternalLink size={14} /> {platformCopy.openInFileManager}</button>
                 )}
                 <div className="ctx-divider" />
-                <button className="ctx-item danger" onClick={() => { handleDeleteFolder(fld.id, fld.name); setVideoContextMenu(null); }}><Trash2 size={14} /> Remove Folder (Del)</button>
+                <button className="ctx-item danger" onClick={() => { handleDeleteFolder(fld.id, fld.name); setVideoContextMenu(null); }}><Trash2 size={14} /> {formatShortcutLabel("Remove Folder", "Del", activePlatform)}</button>
               </>
             );
           })() : (() => {
@@ -12099,10 +12435,10 @@ export default function App() {
                   </button>
                 )}
                 <div className="ctx-divider" />
-                <button className="ctx-item" onClick={() => { openInExplorerForPath(v.path); setVideoContextMenu(null); }}><FolderOpen size={14} /> Open in File Explorer</button>
-                <button className="ctx-item" onClick={() => { openMediaInfoInspector(v); setVideoContextMenu(null); }}><Info size={14} /> Properties / Codec Info (Alt+Enter)</button>
+                <button className="ctx-item" onClick={() => { openInExplorerForPath(v.path); setVideoContextMenu(null); }}><FolderOpen size={14} /> {platformCopy.openInFileManager}</button>
+                <button className="ctx-item" onClick={() => { openMediaInfoInspector(v); setVideoContextMenu(null); }}><Info size={14} /> {formatShortcutLabel("Properties / Codec Info", "Alt+Enter", activePlatform)}</button>
                 {!activeUsbDrive && (
-                  <button className="ctx-item" onClick={() => { startInlineRename({ key: `vid:${v.path}`, kind: "mediaFile", value: v.name, mediaItem: v }); setVideoContextMenu(null); }}><Pencil size={14} /> Rename File (F2)</button>
+                  <button className="ctx-item" onClick={() => { startInlineRename({ key: `vid:${v.path}`, kind: "mediaFile", value: v.name, mediaItem: v }); setVideoContextMenu(null); }}><Pencil size={14} /> {formatShortcutLabel("Rename File", "F2", activePlatform)}</button>
                 )}
                 <div className="ctx-divider" />
                 <button className="ctx-item" onClick={() => { openConverterTool(v.path, "extract_audio"); setVideoContextMenu(null); }}><ArrowLeftRight size={14} /> Convert / Extract Audio</button>
@@ -12112,7 +12448,7 @@ export default function App() {
                     <button className="ctx-item" onClick={() => { setTagPickerFor({ id: v.path, name: v.name }); setVideoContextMenu(null); }}><Tag size={14} /> Tags, Color &amp; Rating...</button>
                     {renderQuickRatingColorControls(v.path, true)}
                     <div className="ctx-divider" />
-                    <button className="ctx-item danger" onClick={() => { handleRemoveVideoFromApp(v); setVideoContextMenu(null); }}><Trash2 size={14} /> Remove from App (Del)</button>
+                    <button className="ctx-item danger" onClick={() => { handleRemoveVideoFromApp(v); setVideoContextMenu(null); }}><Trash2 size={14} /> {formatShortcutLabel("Remove from App", "Del", activePlatform)}</button>
                   </>
                 )}
               </>
@@ -12369,24 +12705,64 @@ export default function App() {
             <div className={`fs-settings-inner ${settingsTab === "video" || settingsTab === "music" ? "dsp-wide" : ""}`}>
               {settingsTab === "universal" && (
                 <div className="settings-group">
+                  {(IS_BROWSER_PREVIEW || import.meta.env.DEV) && (
+                    <>
+                      <div className="settings-section-title-row">
+                        <span className="settings-section-title">Platform UI Mode ({platformCopy.osDisplayName})</span>
+                      </div>
+                      <div className="setting-row assoc-setting-row">
+                        <div>
+                          <div className="setting-label">Preview OS-Specific UI</div>
+                          <div className="setting-desc">Switch live between independent Windows, macOS, Linux, Android, and iOS interfaces.</div>
+                        </div>
+                        <div className="assoc-actions" style={{ flexWrap: "wrap" }}>
+                          {([
+                            ["windows", "Windows"],
+                            ["macos", "macOS"],
+                            ["linux", "Linux"],
+                            ["android", "Android"],
+                            ["ios", "iOS"],
+                          ] as const).map(([platId, label]) => {
+                            const selected = activePlatform === platId;
+                            return (
+                              <button
+                                key={platId}
+                                type="button"
+                                className={selected ? "small-btn active" : "secondary-btn"}
+                                style={selected ? { background: "var(--accent)", color: "var(--accent-contrast)", borderColor: "transparent" } : undefined}
+                                onClick={() => {
+                                  const next = platId === normalizePlatformName(platformInfo.os) ? null : platId;
+                                  setPreviewPlatformOverride(next);
+                                  setPreviewPlatformOverrideState(next);
+                                }}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="settings-divider" />
+                    </>
+                  )}
                   <div className="settings-section-title-row">
-                    <span className="settings-section-title">Added PC Folders ({folders.length})</span>
+                    <span className="settings-section-title">{platformCopy.addedFoldersLabel} ({folders.length})</span>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button
                         type="button"
                         className="small-btn"
                         disabled={Boolean(pcScanModal?.scanning)}
                         onClick={() => void runPcAutoScan("manual")}
-                        title="Scan your PC drives for media folders and choose which folders to add or keep"
+                        title={platformCopy.scanDrivesDescription}
                       >
                         <RefreshCw size={14} className={pcScanModal?.scanning ? "spin-icon" : ""} />
-                        {pcScanModal?.scanning ? "Scanning PC..." : "Auto Scan PC"}
+                        {pcScanModal?.scanning ? "Scanning..." : "Auto Scan"}
                       </button>
                       <button className="small-btn" onClick={handleAddFolder}><FolderPlus size={14} /> Add Folder</button>
                     </div>
                   </div>
                   {folders.length === 0 ? (
-                    <div className="folder-empty-card"><span>No PC folders added yet.</span></div>
+                    <div className="folder-empty-card"><span>No media folders added yet.</span></div>
                   ) : (
                     <div className="folder-list">
                       {folders.map((fp) => (
@@ -12586,38 +12962,44 @@ export default function App() {
                   </div>
 
                   <div className="settings-divider" />
-                  <div className="settings-section-title">Windows System Tray & Open With</div>
-                  <div className="setting-row assoc-setting-row">
-                    <div>
-                      <div className="setting-label">
-                        Windows "Open With" &amp; Default Apps
-                        <span className={`assoc-status-badge ${assocStatus?.registered ? "ok" : ""}`}>
-                          {assocStatus?.registered ? "Registered" : "Not Registered"}
-                        </span>
+                  <div className="settings-section-title">{platformCopy.desktopIntegrationTitle}</div>
+                  {activePlatform === "windows" && (
+                    <div className="setting-row assoc-setting-row">
+                      <div>
+                        <div className="setting-label">
+                          Windows &quot;Open With&quot; &amp; Default Apps
+                          <span className={`assoc-status-badge ${assocStatus?.registered ? "ok" : ""}`}>
+                            {assocStatus?.registered ? "Registered" : "Not Registered"}
+                          </span>
+                        </div>
+                        <div className="setting-desc">
+                          Register video &amp; audio extensions for Explorer &quot;Open With&quot; without modifying your library folders.
+                        </div>
+                        {assocFeedback && <div className="assoc-feedback">{assocFeedback}</div>}
                       </div>
-                      <div className="setting-desc">
-                        Register video &amp; audio extensions for Explorer "Open With" without modifying your library folders.
+                      <div className="assoc-actions">
+                        <button type="button" className="small-btn" disabled={assocBusy} onClick={handleRegisterFileAssociations}>
+                          {assocBusy ? "Registering..." : "Register Extensions"}
+                        </button>
+                        <button type="button" className="secondary-btn" onClick={handleOpenDefaultApps}>
+                          <ExternalLink size={14} /> Default Apps
+                        </button>
                       </div>
-                      {assocFeedback && <div className="assoc-feedback">{assocFeedback}</div>}
                     </div>
-                    <div className="assoc-actions">
-                      <button type="button" className="small-btn" disabled={assocBusy} onClick={handleRegisterFileAssociations}>
-                        {assocBusy ? "Registering..." : "Register Extensions"}
-                      </button>
-                      <button type="button" className="secondary-btn" onClick={handleOpenDefaultApps}>
-                        <ExternalLink size={14} /> Default Apps
-                      </button>
-                    </div>
-                  </div>
-                  <div className="setting-row">
-                    <div>
-                      <div className="setting-label">Minimize to System Tray</div><div className="setting-desc">Hide VMP to the notification tray instead of the taskbar when minimized</div></div>
-                    <CapsuleToggle variant="universal" checked={settings.minimizeToTray} onChange={() => updateSetting("minimizeToTray", !settings.minimizeToTray)} />
-                  </div>
-                  <div className="setting-row">
-                    <div><div className="setting-label">Close to System Tray</div><div className="setting-desc">Keep VMP running in the tray when clicking the window close button</div></div>
-                    <CapsuleToggle variant="universal" checked={settings.closeToTray} onChange={() => updateSetting("closeToTray", !settings.closeToTray)} />
-                  </div>
+                  )}
+                  {!platformCaps.isMobile && (
+                    <>
+                      <div className="setting-row">
+                        <div>
+                          <div className="setting-label">Minimize to System Tray</div><div className="setting-desc">Hide VMP to the notification tray instead of the taskbar when minimized</div></div>
+                        <CapsuleToggle variant="universal" checked={settings.minimizeToTray} onChange={() => updateSetting("minimizeToTray", !settings.minimizeToTray)} />
+                      </div>
+                      <div className="setting-row">
+                        <div><div className="setting-label">Close to System Tray</div><div className="setting-desc">{platformCopy.trayOptionDescription}</div></div>
+                        <CapsuleToggle variant="universal" checked={settings.closeToTray} onChange={() => updateSetting("closeToTray", !settings.closeToTray)} />
+                      </div>
+                    </>
+                  )}
                   <div className="setting-row">
                     <div>
                       <div className="setting-label">Hide Non-Playable Files</div>
@@ -12635,18 +13017,24 @@ export default function App() {
                       <CapsuleToggle variant="universal" checked={settings.watchLibraryFolders} onChange={() => updateSetting("watchLibraryFolders", !settings.watchLibraryFolders)} />
                     </div>
                   </div>
-                  <div className="setting-row">
-                    <div><div className="setting-label">Restore Window Size &amp; Position</div><div className="setting-desc">Remember VMP window bounds and maximized state across restarts</div></div>
-                    <CapsuleToggle variant="universal" checked={settings.restoreWindowState} onChange={() => updateSetting("restoreWindowState", !settings.restoreWindowState)} />
-                  </div>
-                  <div className="setting-row">
-                    <div><div className="setting-label">Windows Taskbar Progress &amp; Thumbnail Controls</div><div className="setting-desc">Sync live playback progress and Prev / Play-Pause / Next buttons on the Windows taskbar</div></div>
-                    <CapsuleToggle variant="universal" checked={settings.taskbarIntegration} onChange={() => updateSetting("taskbarIntegration", !settings.taskbarIntegration)} />
-                  </div>
-                  <div className="setting-row">
-                    <div><div className="setting-label">Global System-Wide Hotkeys</div><div className="setting-desc">Control playback when another app or game is focused (customize keys in Controls &amp; Keybinds)</div></div>
-                    <CapsuleToggle variant="universal" checked={settings.globalHotkeysEnabled} onChange={() => updateSetting("globalHotkeysEnabled", !settings.globalHotkeysEnabled)} />
-                  </div>
+                  {!platformCaps.isMobile && (
+                    <div className="setting-row">
+                      <div><div className="setting-label">Restore Window Size &amp; Position</div><div className="setting-desc">Remember VMP window bounds and maximized state across restarts</div></div>
+                      <CapsuleToggle variant="universal" checked={settings.restoreWindowState} onChange={() => updateSetting("restoreWindowState", !settings.restoreWindowState)} />
+                    </div>
+                  )}
+                  {activePlatform === "windows" && (
+                    <div className="setting-row">
+                      <div><div className="setting-label">Windows Taskbar Progress &amp; Thumbnail Controls</div><div className="setting-desc">Sync live playback progress and Prev / Play-Pause / Next buttons on the Windows taskbar</div></div>
+                      <CapsuleToggle variant="universal" checked={settings.taskbarIntegration} onChange={() => updateSetting("taskbarIntegration", !settings.taskbarIntegration)} />
+                    </div>
+                  )}
+                  {!platformCaps.isMobile && (
+                    <div className="setting-row">
+                      <div><div className="setting-label">Global System-Wide Hotkeys</div><div className="setting-desc">Control playback when another app or game is focused (customize keys in Controls &amp; Keybinds)</div></div>
+                      <CapsuleToggle variant="universal" checked={settings.globalHotkeysEnabled} onChange={() => updateSetting("globalHotkeysEnabled", !settings.globalHotkeysEnabled)} />
+                    </div>
+                  )}
                   <div className="setting-row assoc-setting-row">
                     <div>
                       <div className="setting-label">Snapshots &amp; Trimmed Clips Output Folder</div>
@@ -13719,26 +14107,28 @@ export default function App() {
                         : null;
                     return { kind: "in_app" as const, entry, enabled, reason };
                   }),
-                  ...GLOBAL_HOTKEY_META.map((item) => {
-                    const currentShortcut = settings.globalHotkeys[item.action] || "";
-                    const regStatus = hotkeyStatuses[item.action];
-                    const enabled = Boolean(settings.globalHotkeysEnabled && currentShortcut && regStatus?.registered !== false);
-                    const reason = !settings.globalHotkeysEnabled
-                      ? "Global hotkeys OFF"
-                      : !currentShortcut
-                        ? "No shortcut assigned"
-                        : regStatus?.error
-                          ? regStatus.error
-                          : null;
-                    return {
-                      kind: "global" as const,
-                      category: GLOBAL_HOTKEY_CATEGORY[item.action],
-                      item,
-                      currentShortcut,
-                      enabled,
-                      reason,
-                    };
-                  }),
+                  ...(!platformCaps.isMobile
+                    ? GLOBAL_HOTKEY_META.map((item) => {
+                        const currentShortcut = settings.globalHotkeys[item.action] || "";
+                        const regStatus = hotkeyStatuses[item.action];
+                        const enabled = Boolean(settings.globalHotkeysEnabled && currentShortcut && regStatus?.registered !== false);
+                        const reason = !settings.globalHotkeysEnabled
+                          ? "Global hotkeys OFF"
+                          : !currentShortcut
+                            ? "No shortcut assigned"
+                            : regStatus?.error
+                              ? regStatus.error
+                              : null;
+                        return {
+                          kind: "global" as const,
+                          category: GLOBAL_HOTKEY_CATEGORY[item.action],
+                          item,
+                          currentShortcut,
+                          enabled,
+                          reason,
+                        };
+                      })
+                    : []),
                 ];
 
                 const enabledCount = allEntries.filter((e) => e.enabled).length;
@@ -13765,17 +14155,26 @@ export default function App() {
                       </button>
                     </div>
 
-                    <div className="setting-row">
-                      <div>
-                        <div className="setting-label">Enable Global System-Wide Hotkeys</div>
-                        <div className="setting-desc">Control VMP playback even while another app or game is focused</div>
+                    {!platformCaps.isMobile ? (
+                      <div className="setting-row">
+                        <div>
+                          <div className="setting-label">Enable Global System-Wide Hotkeys</div>
+                          <div className="setting-desc">Control VMP playback even while another app or game is focused</div>
+                        </div>
+                        <CapsuleToggle variant="universal" checked={settings.globalHotkeysEnabled} onChange={() => updateSetting("globalHotkeysEnabled", !settings.globalHotkeysEnabled)} />
                       </div>
-                      <CapsuleToggle variant="universal" checked={settings.globalHotkeysEnabled} onChange={() => updateSetting("globalHotkeysEnabled", !settings.globalHotkeysEnabled)} />
-                    </div>
+                    ) : (
+                      <div className="setting-row">
+                        <div>
+                          <div className="setting-label">{platformCopy.osDisplayName} Touch &amp; Headset Controls</div>
+                          <div className="setting-desc">{platformCopy.desktopIntegrationDescription} Tap the three-dots button on any song, video, or folder for context actions. External Bluetooth/USB keyboards also support standard shortcuts below.</div>
+                        </div>
+                      </div>
+                    )}
                     <div className="setting-row">
                       <div>
                         <div className="setting-label">Enable In-App &amp; Video Player Shortcuts</div>
-                        <div className="setting-desc">Single-key player controls (Space, Arrows, F, T, M) and app shortcuts (Ctrl+N, Esc)</div>
+                        <div className="setting-desc">Single-key player controls (Space, Arrows, F, T, M) and app shortcuts ({formatPlatformShortcut("Ctrl+N", activePlatform === "macos" ? "macos" : "windows")}, Esc)</div>
                       </div>
                       <CapsuleToggle variant="universal" checked={settings.inAppShortcutsEnabled} onChange={() => updateSetting("inAppShortcutsEnabled", !settings.inAppShortcutsEnabled)} />
                     </div>
@@ -13810,7 +14209,7 @@ export default function App() {
                                     </div>
                                     <div className="hotkey-controls">
                                       <div className="keycap-group">
-                                        {keys.map((k) => <kbd key={k} className="keycap-badge">{k}</kbd>)}
+                                        {keys.map((k) => <kbd key={k} className="keycap-badge">{formatPlatformShortcut(k, activePlatform === "macos" ? "macos" : "windows")}</kbd>)}
                                       </div>
                                       {toggleable && !alwaysEnabled && (
                                         <button
@@ -13894,7 +14293,7 @@ export default function App() {
                         <span className="about-version-pill">v{appVersion}{appBuildId ? ` • ${appBuildId}` : ""}</span>
                       </div>
                       <p className="about-desc">
-                        A fast, lightweight, strictly offline desktop media player for your local video and music libraries — featuring hardware media controls, studio-grade WebAudio EQ &amp; 200% boost, FFmpeg/FFprobe codec support, smart collections, A-B looping, timestamps, and Windows desktop integration with zero telemetry.
+                        A fast, lightweight, strictly offline media player for your local video and music libraries — featuring hardware media controls, studio-grade WebAudio EQ &amp; 200% boost, FFmpeg/FFprobe codec support, smart collections, A-B looping, timestamps, and {platformCopy.osDisplayName} integration with zero telemetry.
                       </p>
                       <div className="about-badges">
                         <span>100% Offline</span>
@@ -13911,7 +14310,9 @@ export default function App() {
                         {availableUpdate && <span className="update-yellow-dot inline" aria-label="Update available" />}
                       </div>
                       <div className="setting-desc">
-                        Current installed build: v{appVersion}{appBuildId ? ` (${appBuildId})` : ""} • Supports version &amp; same-version hotfix updates
+                        {platformCaps.isMobile
+                          ? `Current installed ${platformCopy.osDisplayName} app: v${appVersion}${appBuildId ? ` (${appBuildId})` : ""} • Download newer releases cleanly from GitHub Releases or your app store.`
+                          : `Current installed build: v${appVersion}${appBuildId ? ` (${appBuildId})` : ""} • Supports version & same-version hotfix updates`}
                       </div>
                       {updateCheckMessage && (
                         <div className={`updates-status-pill ${updateStatusKind === "up_to_date" ? "ok" : updateStatusKind === "available" ? "warn" : ""}`}>
@@ -13934,7 +14335,7 @@ export default function App() {
                       )}
                     </div>
                     <div className="assoc-actions">
-                      {availableUpdate && (
+                      {!platformCaps.isMobile && availableUpdate && (
                         <button
                           type="button"
                           className="primary-cta"
@@ -13944,14 +14345,16 @@ export default function App() {
                           <Upload size={14} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : `Update & Restart (v${availableUpdate.version})`}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="small-btn"
-                        disabled={updateChecking || updateInstalling}
-                        onClick={handleCheckForUpdates}
-                      >
-                        <RefreshCw size={14} /> {updateChecking ? "Checking..." : "Check for Updates"}
-                      </button>
+                      {!platformCaps.isMobile && (
+                        <button
+                          type="button"
+                          className="small-btn"
+                          disabled={updateChecking || updateInstalling}
+                          onClick={handleCheckForUpdates}
+                        >
+                          <RefreshCw size={14} /> {updateChecking ? "Checking..." : "Check for Updates"}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -14264,6 +14667,13 @@ export default function App() {
         />
       )}
 
+      {platformCaps.isMobile && (
+        <AndroidActionSheet
+          sheet={mobileActionSheet}
+          onClose={() => setMobileActionSheet(null)}
+        />
+      )}
+
       {isNarrowViewport && !compactMiniPlayer && !showFullWatchPage && (
         <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
           <button
@@ -14325,7 +14735,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setStreamModalOpen(false)}>
           <div className="stream-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <div className="modal-title"><Link2 size={18} /><h3>Open Network / Stream URL (Ctrl+N)</h3></div>
+              <div className="modal-title"><Link2 size={18} /><h3>{formatShortcutLabel("Open Network / Stream URL", "Ctrl+N", activePlatform)}</h3></div>
               <button className="modal-close" onClick={() => setStreamModalOpen(false)}><X size={17} /></button>
             </div>
             <div className="stream-modal-body">
@@ -14741,7 +15151,7 @@ export default function App() {
                   className="secondary-btn"
                   onClick={() => openInExplorerForPath(mediaInfoModal.item.path)}
                 >
-                  <FolderOpen size={14} /> Open in File Explorer
+                  <FolderOpen size={14} /> {platformCopy.openInFileManager}
                 </button>
                 <button type="button" className="primary-cta" onClick={() => setMediaInfoModal(null)}>
                   Close
@@ -14803,7 +15213,7 @@ export default function App() {
                         className="secondary-btn"
                         onClick={() => openInExplorerForPath(batchPropsModal.folderSummary!.revealPath!)}
                       >
-                        <FolderOpen size={14} /> Open in File Explorer
+                        <FolderOpen size={14} /> {platformCopy.openInFileManager}
                       </button>
                     )}
                     {mode === "music" && batchPropsModal.items.length > 0 && (
@@ -14843,7 +15253,7 @@ export default function App() {
                   <button className="modal-close" onClick={() => setJumpModalOpen(false)}><X size={17} /></button>
                 </div>
                 <div className="stream-modal-body">
-                  <p className="modal-subtitle">Enter <code>HH:MM:SS</code>, <code>MM:SS</code>, or total seconds (Shortcut: <code>Ctrl+T</code>).</p>
+                  <p className="modal-subtitle">Enter <code>HH:MM:SS</code>, <code>MM:SS</code>, or total seconds{!platformCaps.isMobile ? <> (Shortcut: <code>{formatPlatformShortcut("Ctrl+T", activePlatform)}</code>)</> : ""}.</p>
                   <label className="tool-field-label">Target Timestamp (Duration: {formatHmsFull(videoPosState.duration || 0)})</label>
                   <input
                     type="text"
@@ -15275,7 +15685,7 @@ export default function App() {
                     <div className="pc-scan-loading">
                       <RefreshCw size={28} className="spin-icon" />
                       <div>
-                        <strong>Scanning your PC for video and music folders...</strong>
+                        <strong>{platformCopy.scanningProgressText}</strong>
                         <p>New media inside folders you already added will be synced automatically.</p>
                       </div>
                     </div>

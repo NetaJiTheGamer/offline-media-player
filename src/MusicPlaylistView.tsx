@@ -14,6 +14,7 @@ import {
   ListFilter,
   ListMusic,
   MoreHorizontal,
+  MoreVertical,
   Music,
   Pause,
   Pencil,
@@ -107,6 +108,9 @@ interface MusicPlaylistViewProps {
   onDeletePlaylist: (playlist: MusicPlaylistRecord) => void;
   onReorderPlaylistTracks: (fromPath: string, toPath: string, pos: "before" | "after") => void;
   onMiddleClickTrack: (track: PlaylistTrackItem) => void;
+  showTouchMoreAction?: boolean;
+  onTrackMoreActions?: (track: PlaylistTrackItem) => void;
+  emptyLibraryHint?: string;
 }
 
 const SORT_OPTIONS: { id: ExplorerSortField; label: string }[] = [
@@ -207,6 +211,9 @@ export function MusicPlaylistView({
   onDeletePlaylist,
   onReorderPlaylistTracks,
   onMiddleClickTrack,
+  showTouchMoreAction = false,
+  onTrackMoreActions,
+  emptyLibraryHint = "Import local music folders or audio files from your device to get started.",
 }: MusicPlaylistViewProps) {
   const [searchOpen, setSearchOpen] = useState(Boolean(playlistSearchQuery));
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -968,7 +975,7 @@ export function MusicPlaylistView({
                 ? "Try clearing your playlist search query."
                 : isUserPlaylist
                   ? "Click + Add to choose songs from your local library or import audio files."
-                  : "Import local music folders or audio files from your PC to get started."}
+                  : emptyLibraryHint}
             </p>
             <div className="empty-actions">
               {playlistSearchQuery.trim() ? (
@@ -1135,6 +1142,20 @@ export function MusicPlaylistView({
                       </span>
                       {playCounts[track.path] > 0 && musicSort.field === "play_count" && (
                         <span className="music-pl-playcount">{playCounts[track.path]}×</span>
+                      )}
+                      {showTouchMoreAction && onTrackMoreActions && (
+                        <button
+                          type="button"
+                          className="music-pl-row-fav mobile-more-action"
+                          title="More options"
+                          aria-label="More options"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTrackMoreActions(track);
+                          }}
+                        >
+                          <MoreVertical size={14} />
+                        </button>
                       )}
                     </div>
                   </div>

@@ -16,7 +16,7 @@ for pbx in pbx_files:
     txt = txt.replace("CODE_SIGN_STYLE = Automatic;", "CODE_SIGN_STYLE = Manual;")
     txt = txt.replace(
         "buildSettings = {",
-        "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";",
+        "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";\n\t\t\t\tINFOPLIST_KEY_CFBundleDisplayName = VMP;",
     )
     pbx.write_text(txt, encoding="utf-8")
-    print(f"Patched {pbx} for unsigned CI iOS build.")
+    print(f"Patched {pbx} for unsigned CI iOS build with short display name VMP.")
