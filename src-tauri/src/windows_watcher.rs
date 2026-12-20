@@ -247,7 +247,7 @@ mod win {
                 (renames, removed_paths)
             };
 
-            let files = scan_folders((*all_folders).clone());
+            let files = scan_folders((*all_folders).clone(), None);
             let payload = LibraryWatchUpdate {
                 files,
                 renames: snapshot.0,

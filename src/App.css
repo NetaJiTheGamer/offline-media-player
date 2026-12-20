@@ -570,8 +570,16 @@ body {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
   background: #181818;
   color: var(--text-secondary);
+}
+
+.search-result-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .search-result-badge.video {
@@ -3413,14 +3421,15 @@ body {
 }
 
 .input-modal,
-.tag-modal {
+.tag-modal,
+.modal-dialog {
   width: 100%;
-  max-width: 420px;
+  max-width: 460px;
   background: var(--surface, #161616);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: var(--ui-radius-lg);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: var(--ui-radius-lg, 14px);
   overflow: hidden;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.78);
 }
 
 .modal-header {
@@ -16384,4 +16393,412 @@ body {
 
 .home-col-empty-btn:hover {
   background: #282828;
+}
+
+/* Modal Footer & Software Update Buttons */
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 13px 18px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--panel-bg, #101010);
+  flex-wrap: wrap;
+}
+
+.modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+  white-space: nowrap;
+}
+
+.modal-btn.compact {
+  height: 31px;
+  padding: 0 13px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.modal-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.modal-btn.cancel {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.18));
+  color: var(--text, #f1f1f1);
+}
+
+.modal-btn.cancel:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.modal-btn.confirm {
+  background: #ffffff;
+  color: #0b0b0b;
+  border-color: #ffffff;
+}
+
+.modal-btn.confirm:hover:not(:disabled) {
+  background: #e6e6e6;
+  border-color: #e6e6e6;
+}
+
+.small-btn.primary {
+  background: #ffffff;
+  color: #0b0b0b;
+  border-color: #ffffff;
+  font-weight: 700;
+}
+
+.small-btn.primary:hover:not(:disabled) {
+  background: #e5e5e5;
+}
+
+:root[data-theme-mode="light"] .modal-btn.cancel {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.18);
+  color: var(--text, #141414);
+}
+
+:root[data-theme-mode="light"] .modal-btn.confirm,
+:root[data-theme-mode="light"] .small-btn.primary {
+  background: #141414;
+  color: #ffffff;
+  border-color: #141414;
+}
+
+/* Distinct Silent Update / Hotfix Installer UI */
+.update-modal.silent-patch {
+  max-width: 470px;
+  border-color: rgba(239, 68, 68, 0.45);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.82), 0 0 28px rgba(239, 68, 68, 0.14);
+}
+
+.update-modal.silent-patch .modal-header {
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.16), transparent 65%);
+}
+
+.silent-badge-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  flex-shrink: 0;
+}
+
+.silent-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.silent-stepper span {
+  text-align: center;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted, #8e8e8e);
+  background: var(--panel-bg, #101010);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.silent-stepper span.active {
+  color: #ffffff;
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.silent-stepper span.done {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.silent-stepper.compact span {
+  padding: 4px 6px;
+  font-size: 10.5px;
+}
+
+.update-progress-bar.silent .update-progress-fill {
+  background: linear-gradient(90deg, #ef4444, #ffffff);
+}
+
+.silent-installer-card {
+  position: fixed;
+  right: 20px;
+  bottom: 94px;
+  z-index: 996;
+  width: min(340px, calc(100vw - 32px));
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(26, 18, 20, 0.96), rgba(14, 14, 16, 0.98));
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(239, 68, 68, 0.48);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.78), 0 0 24px rgba(239, 68, 68, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  animation: saveToastIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.silent-installer-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.silent-installer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.silent-installer-ver {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted, #a0a0a0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.silent-installer-status {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text, #f5f5f5);
+}
+
+.silent-installer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* PC Auto Scan Folder Picker Modal */
+.pc-scan-modal {
+  max-width: 640px;
+}
+
+.pc-scan-modal-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 68vh;
+}
+
+.pc-scan-loading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 26px 16px;
+  border-radius: 10px;
+  background: var(--panel-bg, #101010);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ffffff);
+}
+
+.pc-scan-loading strong {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 3px;
+}
+
+.pc-scan-loading p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, #9a9a9a);
+}
+
+.pc-scan-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted, #a8a8a8);
+}
+
+.pc-scan-quick-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pc-scan-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  max-height: 360px;
+  padding-right: 4px;
+}
+
+.pc-scan-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--panel-bg, #111111);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--text, #efefef);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.pc-scan-folder-row:hover {
+  background: var(--surface-hover, #1f1f1f);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.2));
+}
+
+.pc-scan-folder-row.selected {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.38);
+}
+
+.pc-scan-chk {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.pc-scan-folder-row.selected .pc-scan-chk {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #0b0b0b;
+}
+
+.pc-scan-fld-ico {
+  color: var(--muted, #a0a0a0);
+  flex-shrink: 0;
+}
+
+.pc-scan-fld-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pc-scan-fld-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-scan-fld-name-row strong {
+  font-size: 13px;
+  color: var(--text, #ffffff);
+}
+
+.pc-scan-added-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.pc-scan-fld-path {
+  font-size: 11px;
+  color: var(--muted, #8a8a8a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pc-scan-fld-counts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted, #a0a0a0);
+}
+
+.pc-scan-empty {
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted, #8a8a8a);
+}
+
+:root[data-theme-mode="light"] .silent-installer-card {
+  background: linear-gradient(155deg, rgba(255, 245, 245, 0.96), rgba(244, 244, 247, 0.98));
+  border-color: rgba(220, 38, 38, 0.38);
+}
+
+:root[data-theme-mode="light"] .silent-installer-badge,
+:root[data-theme-mode="light"] .silent-badge-pill {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+:root[data-theme-mode="light"] .silent-stepper span.active {
+  color: #991b1b;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+:root[data-theme-mode="light"] .pc-scan-folder-row.selected {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.32);
+}
+
+:root[data-theme-mode="light"] .pc-scan-folder-row.selected .pc-scan-chk {
+  background: #141414;
+  border-color: #141414;
+  color: #ffffff;
+}
+
+:root[data-theme-mode="light"] .pc-scan-added-badge {
+  background: rgba(0, 0, 0, 0.08);
+  color: #141414;
+  border-color: rgba(0, 0, 0, 0.18);
 }

@@ -5,6 +5,15 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rerun-if-changed=../.git/HEAD");
+    println!("cargo:rerun-if-changed=../.git/packed-refs");
+    if let Ok(head) = std::fs::read_to_string("../.git/HEAD") {
+        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+            let full_ref = format!("../.git/{}", ref_path.trim());
+            if std::path::Path::new(&full_ref).exists() {
+                println!("cargo:rerun-if-changed={}", full_ref);
+            }
+        }
+    }
     println!("cargo:rerun-if-env-changed=VMP_BUILD_ID");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
 

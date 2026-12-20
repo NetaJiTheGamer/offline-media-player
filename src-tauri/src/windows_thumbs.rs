@@ -68,6 +68,7 @@ mod imp {
     };
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const RPC_E_CHANGED_MODE: i32 = 0x80010106u32 as i32;
     const SIIGBF_BIGGERSIZEOK: u32 = 0x01;
     const SIIGBF_THUMBNAILONLY: u32 = 0x08;
     const DIB_RGB_COLORS: u32 = 0;
@@ -117,6 +118,14 @@ mod imp {
             .collect();
 
         let co_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+        if co_hr == RPC_E_CHANGED_MODE {
+            // Tokio blocking threads may already be MTA; run Shell thumbnail COM extraction on a clean STA thread.
+            let media_owned = media_path.to_path_buf();
+            let out_owned = out_bmp.to_path_buf();
+            return std::thread::spawn(move || extract_to_bmp(&media_owned, &out_owned, width, height))
+                .join()
+                .map_err(|_| "Shell thumbnail worker thread panicked".to_string())?;
+        }
         let should_uninit = co_hr == 0 || co_hr == 1;
 
         let result = (|| -> Result<(), String> {
@@ -245,8 +254,56 @@ mod imp {
             return Err("GetDIBits failed".to_string());
         }
 
-        let file_bytes = encode_bmp_bytes(w, h, &pixels);
+        let file_bytes = encode_bgr24_bmp_bytes(w, h, &pixels);
         fs::write(out_bmp, file_bytes).map_err(|e| format!("Failed writing thumbnail BMP: {}", e))
+    }
+
+    pub(crate) fn encode_bgr24_bmp_bytes(width: i32, height: i32, bgra_pixels: &[u8]) -> Vec<u8> {
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        let row_stride = (w * 3 + 3) & !3;
+        let data_size = (row_stride * h) as u32;
+        let file_size = 54u32.saturating_add(data_size);
+        let mut out = Vec::with_capacity(file_size as usize);
+
+        // BITMAPFILEHEADER (14 bytes)
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&file_size.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&54u32.to_le_bytes());
+
+        // BITMAPINFOHEADER (40 bytes) — 24-bit BGR avoids WebView2 32-bit BMP alpha=0 transparency bugs
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&data_size.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+
+        let pad = row_stride - w * 3;
+        for row in 0..h {
+            let row_start = row * w * 4;
+            for col in 0..w {
+                let idx = row_start + col * 4;
+                if idx + 2 < bgra_pixels.len() {
+                    out.push(bgra_pixels[idx]);
+                    out.push(bgra_pixels[idx + 1]);
+                    out.push(bgra_pixels[idx + 2]);
+                } else {
+                    out.extend_from_slice(&[0, 0, 0]);
+                }
+            }
+            for _ in 0..pad {
+                out.push(0);
+            }
+        }
+        out
     }
 
     pub(crate) fn encode_bmp_bytes(width: i32, height: i32, bgra_pixels: &[u8]) -> Vec<u8> {
@@ -303,6 +360,11 @@ mod tests {
         assert_eq!(&bmp[0..2], b"BM");
         assert_eq!(bmp.len(), 54 + 16);
         assert_eq!(u32::from_le_bytes([bmp[10], bmp[11], bmp[12], bmp[13]]), 54);
+
+        let bmp24 = imp::encode_bgr24_bmp_bytes(3, 2, &vec![0xAAu8; 3 * 2 * 4]);
+        assert_eq!(&bmp24[0..2], b"BM");
+        // row width 3 * 3 = 9 bytes padded to 12 bytes * 2 rows = 24 bytes
+        assert_eq!(bmp24.len(), 54 + 24);
     }
 
     #[test]

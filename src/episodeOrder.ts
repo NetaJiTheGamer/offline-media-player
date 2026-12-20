@@ -114,7 +114,7 @@ export function sortSequentialEpisodes<T extends { name: string }>(items: T[]): 
   });
 }
 
-export function buildSequentialVideoQueue<T extends { path: string; name: string; folder: string; kind: "video" | "audio" }>(params: {
+export function buildSequentialVideoQueue<T extends { path: string; name: string; folder: string; kind: "video" | "audio" | "other" }>(params: {
   activeVideo: T | null;
   visibleVideos: T[];
   allFiles: T[];

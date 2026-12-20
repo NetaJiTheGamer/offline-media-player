@@ -27,7 +27,7 @@ export interface HomeMediaItem {
   ext: string;
   size_mb: number;
   folder: string;
-  kind: "video" | "audio";
+  kind: "video" | "audio" | "other";
   added_at?: number;
 }
 
@@ -465,7 +465,14 @@ export function HomeDashboard({
     return (
       <>
         {art ? (
-          <img src={art} alt={title} className="home-tile-thumb-img" />
+          <img
+            src={art}
+            alt={title}
+            className="home-tile-thumb-img"
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
+          />
         ) : (
           <div className={`home-tile-thumb-fallback ${isVid ? "video" : "music"}`}>
             {isVid ? <Film size={iconSize} /> : <Music size={iconSize} />}

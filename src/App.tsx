@@ -14,7 +14,7 @@ import {
   Copy, Pencil, ChevronLeft, ChevronRight, ChevronDown, Star, Tag, Plus, Clock,
   Mic2, ListPlus, ListOrdered, ListVideo, Download, List, ClipboardPaste,
   FileAudio, MinusCircle, ExternalLink, CheckCircle2, Keyboard, HardDrive, RefreshCw, History, Timer, Gauge, Wrench, Info, Pin, Globe, Coffee, Video, Link2, ArrowLeftRight, Scissors, FileText, Edit3, Save, RotateCw, LayoutGrid, FolderInput, User, Disc, PanelRight, Palette, Square, Image as ImageIcon, Check, FolderOpen,
-  Home, Minus, SquareMousePointer, ArrowDownWideNarrow,
+  Home, Minus, SquareMousePointer, ArrowDownWideNarrow, Zap, ShieldCheck,
 } from "lucide-react";
 import {
   extractDominantCoverColors,
@@ -91,7 +91,7 @@ import {
 } from "./audioAnalyzer";
 import "./App.css";
 
-interface MediaFile { path: string; name: string; folder: string; ext: string; kind: "video" | "audio"; size_mb: number; added_at?: number; }
+interface MediaFile { path: string; name: string; folder: string; ext: string; kind: "video" | "audio" | "other"; size_mb: number; added_at?: number; }
 interface AppFolder { id: string; name: string; videos: MediaFile[]; subfolders: AppFolder[]; sourceDir?: string; }
 interface MediaStats {
   firstSeenAt: Record<string, number>;
@@ -313,8 +313,7 @@ interface LibraryUndoSnapshot {
   queues: MusicQueue[];
   manualVideoQueue: MediaFile[];
 }
-type SearchCategoryFilter = "all" | "action" | "video" | "audio" | "folder" | "playlist";
-type PaletteItemKind = "action" | "song" | "video" | "folder" | "playlist";
+type PaletteItemKind = "action" | "song" | "video" | "folder" | "playlist" | "file";
 interface UnifiedPaletteItem {
   id: string;
   kind: PaletteItemKind;
@@ -322,6 +321,7 @@ interface UnifiedPaletteItem {
   subtitle: string;
   keywords?: string;
   tags?: string[];
+  artworkUrl?: string | null;
   shortcut?: string;
   badge?: string;
   onTrigger: () => void;
@@ -459,6 +459,7 @@ interface AppSettings {
   snapshotSaveDir: string;
   mediaOutputDir: string;
   watchLibraryFolders: boolean;
+  hideNonPlayableFiles: boolean;
   restoreWindowState: boolean;
   taskbarIntegration: boolean;
   theme: ThemeConfig;
@@ -550,6 +551,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   snapshotSaveDir: "",
   mediaOutputDir: "",
   watchLibraryFolders: true,
+  hideNonPlayableFiles: true,
   restoreWindowState: true,
   taskbarIntegration: true,
   theme: { ...DEFAULT_THEME_CONFIG },
@@ -1307,16 +1309,28 @@ export default function App() {
   const [tagPickerFor, setTagPickerFor] = useState<{ id: string; name: string } | null>(null);
   const [newTagInput, setNewTagInput] = useState("");
 
-  // Search bar state (with Video/Music Category filter + Tag filter)
+  // Search bar state
   const [search, setSearch] = useState("");
-  const [searchCategoryFilter, setSearchCategoryFilter] = useState<SearchCategoryFilter>("all");
-  const [searchTagFilter, setSearchTagFilter] = useState<string | null>(null);
 
   const [draggedVideo, setDraggedVideo] = useState<MediaFile | null>(null);
 
   const [likedPaths, setLikedPaths] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("liked_songs") || "[]"); } catch { return []; } });
   const [files, setFiles] = useState<MediaFile[]>(() => (IS_BROWSER_PREVIEW ? MOCK_FILES : []));
   const [thumbnails, setThumbnails] = useState<Record<string, string>>(() => (IS_BROWSER_PREVIEW ? MOCK_THUMBS : {}));
+  const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, true>>({});
+  const markImageBroken = useCallback((url?: string | null) => {
+    if (!url) return;
+    setBrokenImageUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
+  const [pcScanModal, setPcScanModal] = useState<{
+    open: boolean;
+    scanning: boolean;
+    source: "first_install" | "manual";
+    query: string;
+    scannedFolders: { path: string; name: string; videoCount: number; audioCount: number; alreadyAdded: boolean }[];
+    selectedPaths: string[];
+    autoAddedFilesCount: number;
+  } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -2267,13 +2281,14 @@ export default function App() {
           return update;
         });
         setUpdateBannerDismissed(false);
-        setUpdateDialogOpen(true);
         setUpdateErrorMessage(null);
         setUpdateStatusKind("available");
         const isSameVerPatch = (update.version || "").trim() === (update.currentVersion || appVersion).trim();
+        // Silent same-version hotfix uses its own sleek floating Silent Installer card instead of the big release modal
+        setUpdateDialogOpen(!isSameVerPatch);
         setUpdateCheckMessage(
           isSameVerPatch
-            ? `Patch / hotfix build for v${update.version} is available (installed: v${update.currentVersion || appVersion}).`
+            ? `Silent hotfix build for v${update.version} is ready (installed: v${update.currentVersion || appVersion}).`
             : `Update v${update.version} is available (installed: v${update.currentVersion || appVersion}).`
         );
       } else {
@@ -3116,7 +3131,9 @@ export default function App() {
     }
     setScanning(true);
     Promise.all([
-      folders.length > 0 ? invoke<MediaFile[]>("scan_folders", { folders }) : Promise.resolve([]),
+      folders.length > 0
+        ? invoke<MediaFile[]>("scan_folders", { folders, includeNonPlayable: !settings.hideNonPlayableFiles })
+        : Promise.resolve([]),
       singleFiles.length > 0 ? invoke<MediaFile[]>("inspect_dropped_paths", { paths: singleFiles }) : Promise.resolve([]),
       folders.length > 0
         ? invoke<{ missing_files: string[]; missing_folders: string[] }>("check_missing_paths", {
@@ -3140,65 +3157,131 @@ export default function App() {
       })
       .catch((err) => console.error("Scan error:", err))
       .finally(() => setScanning(false));
-  }, [folders, singleFiles]);
+  }, [folders, singleFiles, settings.hideNonPlayableFiles]);
 
-  // Auto-scan all local & external drives after initial paint so startup feels instantaneous
+  const foldersRef = useRef<string[]>(folders);
+  foldersRef.current = folders;
+
+  const showQueueToast = useCallback((title: string, subtitle: string) => {
+    const id = Date.now();
+    setQueueToast({ id, title, subtitle });
+    window.setTimeout(() => {
+      setQueueToast((curr) => (curr && curr.id === id ? null : curr));
+    }, 2400);
+  }, []);
+
+  const runPcAutoScan = useCallback(async (source: "first_install" | "manual") => {
+    if (IS_BROWSER_PREVIEW) return;
+    setPcScanModal({
+      open: true,
+      scanning: true,
+      source,
+      query: "",
+      scannedFolders: [],
+      selectedPaths: [],
+      autoAddedFilesCount: 0,
+    });
+    try {
+      const res = await invoke<{ files: MediaFile[]; folder_paths: string[] }>("scan_full_pc_media");
+      const foundFiles = Array.isArray(res?.files) ? res.files : [];
+      const foundFolders = Array.isArray(res?.folder_paths) ? res.folder_paths : [];
+      const existingNorms = new Set(foldersRef.current.map((p) => normalizeFsPath(p).toLowerCase()));
+
+      // Auto-add new files inside folders already registered in the app
+      const existingFolderFiles = foundFiles.filter((f) =>
+        foldersRef.current.some((regDir) => isPathInsideDir(f.path, regDir))
+      );
+      if (existingFolderFiles.length > 0) {
+        setFiles((prev) => {
+          const map = new Map<string, MediaFile>();
+          prev.forEach((f) => map.set(f.path, f));
+          existingFolderFiles.forEach((f) => map.set(f.path, f));
+          return Array.from(map.values());
+        });
+      }
+
+      // Group stats by parent folder so user can choose which folders to keep/add
+      const countsByDir = new Map<string, { path: string; videoCount: number; audioCount: number }>();
+      for (const dir of foundFolders) {
+        const key = normalizeFsPath(dir).toLowerCase();
+        if (key && !countsByDir.has(key)) {
+          countsByDir.set(key, { path: dir, videoCount: 0, audioCount: 0 });
+        }
+      }
+      for (const f of foundFiles) {
+        const sep = Math.max(f.path.lastIndexOf("\\"), f.path.lastIndexOf("/"));
+        const rawDir = sep > 0 ? f.path.slice(0, sep) : "";
+        const key = normalizeFsPath(rawDir).toLowerCase();
+        if (!key) continue;
+        let bucket = countsByDir.get(key);
+        if (!bucket) {
+          bucket = { path: rawDir, videoCount: 0, audioCount: 0 };
+          countsByDir.set(key, bucket);
+        }
+        if (f.kind === "video") bucket.videoCount += 1;
+        else if (f.kind === "audio") bucket.audioCount += 1;
+      }
+
+      const scannedFolders = Array.from(countsByDir.values())
+        .map((entry) => {
+          const norm = normalizeFsPath(entry.path).toLowerCase();
+          const name = entry.path.split(/[\\/]/).filter(Boolean).pop() || entry.path;
+          return {
+            path: entry.path,
+            name,
+            videoCount: entry.videoCount,
+            audioCount: entry.audioCount,
+            alreadyAdded: existingNorms.has(norm),
+          };
+        })
+        .sort((a, b) => {
+          if (a.alreadyAdded !== b.alreadyAdded) return a.alreadyAdded ? -1 : 1;
+          return (b.videoCount + b.audioCount) - (a.videoCount + a.audioCount) || a.name.localeCompare(b.name);
+        });
+
+      const defaultSelected = scannedFolders
+        .filter((f) => f.alreadyAdded || source === "first_install")
+        .map((f) => f.path);
+
+      setPcScanModal({
+        open: true,
+        scanning: false,
+        source,
+        query: "",
+        scannedFolders,
+        selectedPaths: defaultSelected,
+        autoAddedFilesCount: existingFolderFiles.length,
+      });
+    } catch {
+      setPcScanModal(null);
+      showQueueToast("Auto Scan Failed", "Could not complete PC media scan.");
+    }
+  }, [showQueueToast]);
+
+  // Run full-PC automatic scan ONLY once on first install (not on every app launch)
   useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
-    let cancelled = false;
+    const INITIAL_SCAN_KEY = "vmp_initial_pc_scan_done_v1";
+    let alreadyDone = false;
+    try {
+      alreadyDone = localStorage.getItem(INITIAL_SCAN_KEY) === "1";
+    } catch {
+      alreadyDone = false;
+    }
+    if (alreadyDone) return;
+
+    // If user already had manually configured folders prior to this update, mark initial scan complete without interrupting launch
+    if (foldersRef.current.length > 0) {
+      try { localStorage.setItem(INITIAL_SCAN_KEY, "1"); } catch { /* ignore */ }
+      return;
+    }
+
     const startTimer = window.setTimeout(() => {
-      if (cancelled) return;
-      invoke<{ files: MediaFile[]; folder_paths: string[] }>("scan_full_pc_media")
-        .then((res) => {
-          if (cancelled || !res) return;
-          const foundFiles = Array.isArray(res.files) ? res.files : [];
-          const foundFolders = Array.isArray(res.folder_paths) ? res.folder_paths : [];
-          pcScannedFilesRef.current = foundFiles;
-          if (foundFiles.length > 0) {
-            setFiles((prev) => {
-              const map = new Map<string, MediaFile>();
-              prev.forEach((f) => map.set(f.path, f));
-              foundFiles.forEach((f) => map.set(f.path, f));
-              return Array.from(map.values());
-            });
-          }
-          if (foundFolders.length > 0) {
-            setFolderAvailability((prev) => {
-              const next = { ...prev };
-              foundFolders.forEach((dir) => {
-                next[dir] = true;
-              });
-              return next;
-            });
-            setFolders((prev) => {
-              const seen = new Set(prev.map((p) => p.replace(/[\\/]+$/, "").toLowerCase()));
-              const additions: string[] = [];
-              for (const rawDir of foundFolders) {
-                const norm = rawDir.replace(/[\\/]+$/, "").toLowerCase();
-                if (!norm || seen.has(norm)) continue;
-                seen.add(norm);
-                additions.push(rawDir);
-              }
-              if (additions.length === 0) return prev;
-              additions.sort((a, b) => {
-                const aName = a.split(/[\\/]/).filter(Boolean).pop() || a;
-                const bName = b.split(/[\\/]/).filter(Boolean).pop() || b;
-                return aName.localeCompare(bName) || a.localeCompare(b);
-              });
-              skipNextScanFoldersRef.current = true;
-              return [...prev, ...additions];
-            });
-          }
-        })
-        .catch(() => {
-          // Ignore scan failures on locked/unmounted drives
-        });
-    }, 450);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(startTimer);
-    };
-  }, []);
+      try { localStorage.setItem(INITIAL_SCAN_KEY, "1"); } catch { /* ignore */ }
+      void runPcAutoScan("first_install");
+    }, 650);
+    return () => window.clearTimeout(startTimer);
+  }, [runPcAutoScan]);
 
   useEffect(() => {
     if (files.length === 0) return;
@@ -3779,9 +3862,13 @@ export default function App() {
     files.forEach((f) => map.set(f.path, f));
     return map;
   }, [files]);
+  const playableFiles = useMemo(
+    () => files.filter((f): f is MediaFile & { kind: "video" | "audio" } => f.kind !== "other"),
+    [files]
+  );
   const allSongs = useMemo(
-    () => (settings.playVideosAsAudioOnly ? files : files.filter((f) => f.kind === "audio")),
-    [files, settings.playVideosAsAudioOnly]
+    () => (settings.playVideosAsAudioOnly ? playableFiles : files.filter((f) => f.kind === "audio")),
+    [playableFiles, files, settings.playVideosAsAudioOnly]
   );
   const audioOnlyItems = useMemo(() => files.filter((f) => f.kind === "audio"), [files]);
   const videoOnlyItems = useMemo(() => files.filter((f) => f.kind === "video"), [files]);
@@ -3795,16 +3882,23 @@ export default function App() {
     return Array.from(names).filter((f) => !hiddenMusicFolders.includes(f)).sort();
   }, [allSongs, folders, hiddenMusicFolders]);
 
+  const audioMetaMapRef = useRef<Record<string, AudioMetadata>>(audioMetaMap);
+  audioMetaMapRef.current = audioMetaMap;
+  const audioProbePathsKey = useMemo(
+    () => audioOnlyItems.filter((i) => !isRemoteMediaUrl(i.path)).map((i) => i.path).join("\n"),
+    [audioOnlyItems, isRemoteMediaUrl]
+  );
+
   useEffect(() => {
-    if (IS_BROWSER_PREVIEW || navDestination !== "music") return;
-    const candidates = audioOnlyItems
-      .filter((item) => !isRemoteMediaUrl(item.path) && !audioMetaMap[item.path] && !probedMetaPathsRef.current.has(item.path))
-      .slice(0, 80);
+    if (IS_BROWSER_PREVIEW || !audioProbePathsKey) return;
+    const candidates = audioOnlyItems.filter(
+      (item) => !isRemoteMediaUrl(item.path) && !audioMetaMapRef.current[item.path] && !probedMetaPathsRef.current.has(item.path)
+    );
     if (candidates.length === 0) return;
     let cancelled = false;
     (async () => {
-      for (let i = 0; i < candidates.length && !cancelled; i += 3) {
-        const batch = candidates.slice(i, i + 3);
+      for (let i = 0; i < candidates.length && !cancelled; i += 4) {
+        const batch = candidates.slice(i, i + 4);
         batch.forEach((b) => probedMetaPathsRef.current.add(b.path));
         const results = await Promise.all(
           batch.map((item) =>
@@ -3813,24 +3907,28 @@ export default function App() {
               .catch(() => null)
           )
         );
-        if (cancelled) return;
-        setAudioMetaMap((prev) => {
-          const next = { ...prev };
-          let changed = false;
-          for (const res of results) {
-            if (res && !next[res.path]) {
-              next[res.path] = res.meta;
-              changed = true;
+        const valid = results.filter((r): r is { path: string; meta: AudioMetadata } => Boolean(r));
+        if (valid.length > 0) {
+          setAudioMetaMap((prev) => {
+            const next = { ...prev };
+            let changed = false;
+            for (const res of valid) {
+              if (!next[res.path]) {
+                next[res.path] = res.meta;
+                changed = true;
+              }
             }
-          }
-          return changed ? next : prev;
-        });
+            return changed ? next : prev;
+          });
+        }
+        if (cancelled) break;
+        await new Promise((r) => window.setTimeout(r, 20));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [navDestination, audioOnlyItems, audioMetaMap, isRemoteMediaUrl]);
+  }, [audioProbePathsKey]);
 
   const visibleSongs = useMemo(() => {
     let baseSongs: MediaFile[];
@@ -3979,14 +4077,6 @@ export default function App() {
     newTab: () => { },
     closeActiveTab: () => { },
   });
-
-  const showQueueToast = useCallback((title: string, subtitle: string) => {
-    const id = Date.now();
-    setQueueToast({ id, title, subtitle });
-    window.setTimeout(() => {
-      setQueueToast((curr) => (curr && curr.id === id ? null : curr));
-    }, 2400);
-  }, []);
 
   const playlistsUndoRef = useRef(playlists);
   playlistsUndoRef.current = playlists;
@@ -4968,41 +5058,44 @@ export default function App() {
     return captureVideoFrameDataUrl(mediaUrl, ts);
   }, [captureVideoFrameDataUrl]);
 
-  useEffect(() => {
-    if (activeVideo && !videoMiniplayer) return;
-    let cancelled = false;
-
-    const candidateMap = new Map<string, MediaFile>();
-    const addCandidate = (v: MediaFile) => {
-      if (v.kind === "video" && !candidateMap.has(v.path)) candidateMap.set(v.path, v);
+  const videoCandidatesKey = useMemo(() => {
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    const add = (v: MediaFile) => {
+      if (v.kind === "video" && !seen.has(v.path)) {
+        seen.add(v.path);
+        paths.push(v.path);
+      }
     };
+    videos.forEach(add);
+    visibleSubfolders.forEach((fld) => collectFolderVideos([fld]).slice(0, 2).forEach(add));
+    recentWatch.forEach(add);
+    collectFolderVideos(appFolders).forEach(add);
+    files.forEach(add);
+    usbMediaFiles.forEach(add);
+    return paths.join("\n");
+  }, [videos, visibleSubfolders, recentWatch, appFolders, files, usbMediaFiles]);
 
-    videos.forEach(addCandidate);
-    visibleSubfolders.forEach((fld) => collectFolderVideos([fld]).slice(0, 2).forEach(addCandidate));
-    recentWatch.forEach(addCandidate);
-    collectFolderVideos(appFolders).forEach(addCandidate);
-    files.forEach(addCandidate);
-    usbMediaFiles.forEach(addCandidate);
-
-    const queue = Array.from(candidateMap.values()).filter(
-      (v) => !thumbnailsRef.current[v.path] && !failedThumbsRef.current.has(v.path)
-    );
+  useEffect(() => {
+    if ((activeVideo && !videoMiniplayer) || !videoCandidatesKey) return;
+    let cancelled = false;
+    const queue = videoCandidatesKey
+      .split("\n")
+      .filter((p) => p && !thumbnailsRef.current[p] && !failedThumbsRef.current.has(p));
     if (queue.length === 0) return;
 
     (async () => {
-      const BATCH_SIZE = 6;
+      const BATCH_SIZE = 4;
       for (let start = 0; start < queue.length; start += BATCH_SIZE) {
         if (cancelled) break;
         const slice = queue.slice(start, start + BATCH_SIZE);
         const batchResolved: Record<string, string> = {};
-        const allowDom = IS_BROWSER_PREVIEW || start < 12;
         const results = await Promise.all(
-          slice.map(async (v) => {
-            const url = await resolveVideoThumb(v.path, 5.0, allowDom);
-            return { path: v.path, url };
+          slice.map(async (videoPath) => {
+            const url = await resolveVideoThumb(videoPath, 5.0, true);
+            return { path: videoPath, url };
           })
         );
-        if (cancelled) break;
         for (const r of results) {
           if (r.url) batchResolved[r.path] = r.url;
           else failedThumbsRef.current.add(r.path);
@@ -5010,12 +5103,13 @@ export default function App() {
         if (Object.keys(batchResolved).length > 0) {
           setThumbnails((prev) => ({ ...prev, ...batchResolved }));
         }
-        await new Promise((r) => window.setTimeout(r, 45));
+        if (cancelled) break;
+        await new Promise((r) => window.setTimeout(r, 30));
       }
     })();
 
     return () => { cancelled = true; };
-  }, [videos, visibleSubfolders, appFolders, files, usbMediaFiles, recentWatch, activeVideo, videoMiniplayer, resolveVideoThumb]);
+  }, [videoCandidatesKey, activeVideo, videoMiniplayer, resolveVideoThumb]);
 
   useEffect(() => {
     if (IS_BROWSER_PREVIEW || !activeVideo || videoMeta.chapters.length === 0) return;
@@ -7061,8 +7155,15 @@ export default function App() {
     if (!coverPath) return null;
     const base = convertFileSrc(coverPath);
     const ver = trackPath ? coverBustMap[trackPath] : undefined;
-    return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${ver}` : base;
-  }, [coverBustMap]);
+    const finalUrl = ver ? `${base}${base.includes("?") ? "&" : "?"}v=${ver}` : base;
+    return brokenImageUrls[finalUrl] ? null : finalUrl;
+  }, [coverBustMap, brokenImageUrls]);
+
+  const getVideoThumbUrl = useCallback((videoPath?: string | null) => {
+    if (!videoPath) return null;
+    const u = thumbnails[videoPath];
+    return u && !brokenImageUrls[u] ? u : null;
+  }, [thumbnails, brokenImageUrls]);
 
   const toTransportPreview = useCallback(
     (item: MediaFile | null | undefined): TransportPreviewItem | null => {
@@ -7482,39 +7583,68 @@ export default function App() {
     }
 
     for (const f of files) {
+      if (f.kind === "other" && settings.hideNonPlayableFiles) continue;
       const meta = audioMetaMap[f.path];
+      const vMeta = mediaCardMetaMap[f.path];
       const fTagsList = itemTags[f.path] || [];
-      const tags = fTagsList.join(" ");
+      const tagsText = fTagsList.join(" ");
+      const colorLabel = itemColors[f.path] || "";
+      const rating = itemRatings[f.path] || 0;
+      const ratingTokens = rating > 0 ? `${rating} star ${rating}star ${rating} stars` : "";
+      const favTokens = (starredIds.includes(f.path) || likedPaths.includes(f.path)) ? "starred favorite favourite liked" : "";
+      const commonDetails = `${tagsText} ${colorLabel} ${ratingTokens} ${favTokens} ${f.folder} ${f.path} ${f.ext} ${f.size_mb}mb`;
+
       if (f.kind === "video") {
+        const ep = parseEpisodeKey(f.name);
+        const resLabel = formatResolutionBadge(vMeta?.width, vMeta?.height);
+        const thumbUrl = getVideoThumbUrl(f.path);
         items.push({
           id: `media:v:${f.path}`,
           kind: "video",
           title: f.name,
-          subtitle: `${f.folder} • ${f.ext} • ${f.size_mb} MB`,
-          keywords: `${tags} ${f.folder} ${f.ext}`,
+          subtitle: [f.folder, resLabel, f.ext, formatMediaSize(f.size_mb), tagsText ? `#${fTagsList.join(" #")}` : ""].filter(Boolean).join(" • "),
+          keywords: `video videos movie clip ${ep?.label || ""} ${resLabel} ${commonDetails}`,
           tags: fTagsList,
+          artworkUrl: thumbUrl,
           badge: f.ext,
           onTrigger: () => {
             setMode("video");
             playVideo(f);
           },
-          onQueue: () => enqueueViaMiddleClick([f], undefined, mode),
+          onQueue: () => enqueueViaMiddleClick([f], undefined, "video"),
         });
-      } else {
+      } else if (f.kind === "audio") {
         const artistAlbum = [meta?.artist, meta?.album].filter(Boolean).join(" • ");
+        const coverUrl = meta?.cover_path ? getCoverSrc(meta.cover_path, f.path) : null;
         items.push({
           id: `media:a:${f.path}`,
           kind: "song",
-          title: f.name,
-          subtitle: artistAlbum ? `${artistAlbum} • ${f.ext}` : `${musicFolderAliases[f.folder] || f.folder} • ${f.ext} • ${f.size_mb} MB`,
-          keywords: `${tags} ${meta?.artist || ""} ${meta?.album || ""} ${meta?.title || ""} ${f.folder}`,
+          title: meta?.title?.trim() || f.name,
+          subtitle: [artistAlbum || musicFolderAliases[f.folder] || f.folder, f.ext, formatMediaSize(f.size_mb), tagsText ? `#${fTagsList.join(" #")}` : ""].filter(Boolean).join(" • "),
+          keywords: `music song songs audio track ${meta?.artist || ""} ${meta?.album || ""} ${meta?.album_artist || ""} ${meta?.genre || ""} ${meta?.year || ""} ${meta?.comment || ""} ${meta?.title || ""} ${f.name} ${musicFolderAliases[f.folder] || ""} ${commonDetails}`,
           tags: fTagsList,
+          artworkUrl: coverUrl,
           badge: f.ext,
           onTrigger: () => {
             setMode("music");
             playTrack(f);
           },
           onQueue: () => enqueueViaMiddleClick([f], undefined, "music"),
+        });
+      } else {
+        items.push({
+          id: `media:o:${f.path}`,
+          kind: "file",
+          title: f.name,
+          subtitle: `${f.folder} • ${f.ext} • ${formatMediaSize(f.size_mb) || "File"}`,
+          keywords: `file document nonplayable ${commonDetails}`,
+          tags: fTagsList,
+          badge: f.ext,
+          onTrigger: () => {
+            if (!IS_BROWSER_PREVIEW) {
+              invoke("open_with_default_app", { path: f.path }).catch(() => openInExplorerForPath(f.path));
+            }
+          },
         });
       }
     }
@@ -7524,38 +7654,19 @@ export default function App() {
     activeVideo, activeTrack, activeMediaKind, mode, videoIsPlaying, compactMiniPlayer,
     muted, volume, shuffle, repeat, theaterMode, queuePanelOpen, nowPlayingPanelOpen, lyricsOpen,
     appFolders, musicFolders, musicFolderAliases, allSongs, playlists, files, fileByPath,
-    audioMetaMap, itemTags, enqueueViaMiddleClick, collectAppFolderVideos,
+    audioMetaMap, mediaCardMetaMap, itemTags, itemColors, itemRatings, starredIds, likedPaths,
+    settings.hideNonPlayableFiles, getVideoThumbUrl, getCoverSrc, enqueueViaMiddleClick, collectAppFolderVideos,
   ]);
 
   const { visible: unifiedSearchResults, totalMatches: unifiedSearchTotal } = useMemo(() => {
     const q = search.trim().toLowerCase();
     const tokens = q.split(/\s+/).filter(Boolean);
-    const matchesCat = (it: UnifiedPaletteItem) => {
-      // Respect strict Music vs Video mode filtering outside Home
-      if (navDestination !== "home") {
-        if (mode === "music" && it.kind === "video") return false;
-        if (mode === "video" && (it.kind === "song" || it.kind === "playlist")) return false;
-      }
-      if (searchCategoryFilter === "all") return true;
-      if (searchCategoryFilter === "action") return it.kind === "action";
-      if (searchCategoryFilter === "video") return it.kind === "video";
-      if (searchCategoryFilter === "audio") return it.kind === "song";
-      if (searchCategoryFilter === "folder") return it.kind === "folder";
-      if (searchCategoryFilter === "playlist") return it.kind === "playlist";
-      return true;
-    };
-    const scoped = commandPaletteItems.filter((it) => {
-      if (!matchesCat(it)) return false;
-      if (searchTagFilter) {
-        return Boolean(it.tags?.includes(searchTagFilter));
-      }
-      return true;
-    });
+    // Keep top search clean when clicked with no query — do not pre-show tags, actions, or files/videos
     if (tokens.length === 0) {
-      return { visible: scoped.slice(0, 40), totalMatches: scoped.length };
+      return { visible: [], totalMatches: 0 };
     }
     const scored: { item: UnifiedPaletteItem; score: number }[] = [];
-    for (const item of scoped) {
+    for (const item of commandPaletteItems) {
       const titleLow = item.title.toLowerCase();
       const hay = `${titleLow} ${item.subtitle.toLowerCase()} ${(item.keywords || "").toLowerCase()} ${item.kind}`;
       if (!tokens.every((t) => hay.includes(t))) continue;
@@ -7563,19 +7674,19 @@ export default function App() {
       if (titleLow.startsWith(q)) score = 40;
       else if (titleLow.includes(q)) score = 25;
       else if (tokens.every((t) => titleLow.includes(t))) score = 15;
-      if (item.kind === "action") score += 2;
+      if (item.kind === "video" || item.kind === "song") score += 4;
       scored.push({ item, score });
     }
     scored.sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title));
     return {
-      visible: scored.slice(0, 50).map((s) => s.item),
+      visible: scored.slice(0, 60).map((s) => s.item),
       totalMatches: scored.length,
     };
-  }, [commandPaletteItems, search, searchCategoryFilter, searchTagFilter, navDestination, mode]);
+  }, [commandPaletteItems, search]);
 
   useEffect(() => {
     setTopSearchActiveIdx(0);
-  }, [search, searchCategoryFilter, searchTagFilter, topSearchOpen]);
+  }, [search, topSearchOpen]);
 
   useEffect(() => {
     if (!topSearchOpen && !search.trim()) return;
@@ -8660,9 +8771,13 @@ export default function App() {
           .filter((x): x is MediaFile => Boolean(x && x.kind === "video"));
       }
       else if (activeUsbDrive) pool = usbMediaFiles.filter((f) => f.kind === "video");
-      else if (activeDiskDirPath) pool = files.filter((f) => f.kind === "video" && isPathInsideDir(f.path, activeDiskDirPath));
+      else if (activeDiskDirPath) {
+        pool = files.filter(
+          (f) => (f.kind === "video" || (!settings.hideNonPlayableFiles && f.kind === "other")) && isPathInsideDir(f.path, activeDiskDirPath)
+        );
+      }
       else if (currentAppFolder) pool = currentAppFolder.videos;
-      else pool = files.filter((f) => f.kind === "video");
+      else pool = files.filter((f) => f.kind === "video" || (!settings.hideNonPlayableFiles && f.kind === "other"));
     } else if (navDestination === "music") {
       pool = visibleSongs;
     } else if (navDestination === "favorites") {
@@ -8687,7 +8802,7 @@ export default function App() {
       }
     }
 
-    const q = (cmdSearchQuery || search || videoSearchQuery).trim().toLowerCase();
+    const q = (cmdSearchQuery || videoSearchQuery).trim().toLowerCase();
     const filtered = pool.filter((item) => {
       if (!unifiedCategoryMatch(item, categoryFilter)) return false;
       if (onlyStarred && !starredIds.includes(item.path) && !likedPaths.includes(item.path)) return false;
@@ -8724,8 +8839,8 @@ export default function App() {
     recentMusic,
     fileByPath,
     cmdSearchQuery,
-    search,
     videoSearchQuery,
+    settings.hideNonPlayableFiles,
     categoryFilter,
     unifiedCategoryMatch,
     onlyStarred,
@@ -9162,7 +9277,9 @@ export default function App() {
         ? audioMetaMap[item.path]?.cover_path
           ? getCoverSrc(audioMetaMap[item.path].cover_path, item.path)
           : null
-        : thumbnails[item.path] || null;
+        : item.kind === "video"
+          ? getVideoThumbUrl(item.path)
+          : null;
     const displayName =
       item.kind === "audio"
         ? audioMetaMap[item.path]?.title?.trim() || item.name
@@ -9181,13 +9298,18 @@ export default function App() {
             toggleVideoKeySelection(itemKey, e);
           } else {
             setFocusedVideoTarget({ kind: "video", video: item });
-            if (item.kind === "audio") playTrack(item);
+            if (item.kind === "other") {
+              if (!IS_BROWSER_PREVIEW) {
+                invoke("open_with_default_app", { path: item.path }).catch(() => openInExplorerForPath(item.path));
+              }
+            } else if (item.kind === "audio") playTrack(item);
             else playVideo(item, 0, Boolean(activeUsbDrive));
           }
         }}
-        {...getMiddleClickProps(() =>
-          enqueueViaMiddleClick([item], undefined, item.kind === "audio" ? "music" : "video")
-        )}
+        {...getMiddleClickProps(() => {
+          if (item.kind === "other") return;
+          enqueueViaMiddleClick([item], undefined, item.kind === "audio" ? "music" : "video");
+        })}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -9210,11 +9332,13 @@ export default function App() {
       >
         <div className="media-list-thumb">
           {artUrl ? (
-            <img src={artUrl} alt="" />
+            <img src={artUrl} alt="" onError={() => markImageBroken(artUrl)} />
           ) : item.kind === "video" ? (
             <Film size={16} />
-          ) : (
+          ) : item.kind === "audio" ? (
             <Music size={16} />
+          ) : (
+            <FileText size={16} />
           )}
         </div>
         <div className="media-list-main">
@@ -9264,7 +9388,9 @@ export default function App() {
         ? audioMetaMap[item.path]?.cover_path
           ? getCoverSrc(audioMetaMap[item.path].cover_path, item.path)
           : null
-        : thumbnails[item.path] || null;
+        : item.kind === "video"
+          ? getVideoThumbUrl(item.path)
+          : null;
     const displayName =
       item.kind === "audio"
         ? audioMetaMap[item.path]?.title?.trim() || item.name
@@ -9275,9 +9401,9 @@ export default function App() {
         key={item.path}
         data-explorer-key={itemKey}
         className={`media-card ${isSelected ? "selected" : ""} ${isFocused ? "focused" : ""}`}
-        draggable={!activeUsbDrive && !isRenaming}
+        draggable={!activeUsbDrive && !isRenaming && item.kind !== "other"}
         onDragStart={(e) => {
-          if (activeUsbDrive || isRenaming) return;
+          if (activeUsbDrive || isRenaming || item.kind === "other") return;
           internalDragActiveRef.current = true;
           e.dataTransfer.setData("application/x-vmp-internal", "1");
           e.dataTransfer.setData("text/plain", item.path);
@@ -9300,13 +9426,18 @@ export default function App() {
             toggleVideoKeySelection(itemKey, e);
           } else {
             setFocusedVideoTarget({ kind: "video", video: item });
-            if (item.kind === "audio") playTrack(item);
+            if (item.kind === "other") {
+              if (!IS_BROWSER_PREVIEW) {
+                invoke("open_with_default_app", { path: item.path }).catch(() => openInExplorerForPath(item.path));
+              }
+            } else if (item.kind === "audio") playTrack(item);
             else playVideo(item, 0, Boolean(activeUsbDrive));
           }
         }}
-        {...getMiddleClickProps(() =>
-          enqueueViaMiddleClick([item], undefined, item.kind === "audio" ? "music" : "video")
-        )}
+        {...getMiddleClickProps(() => {
+          if (item.kind === "other") return;
+          enqueueViaMiddleClick([item], undefined, item.kind === "audio" ? "music" : "video");
+        })}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -9329,10 +9460,10 @@ export default function App() {
       >
         <div className="media-thumb">
           {artUrl ? (
-            <img src={artUrl} alt={displayName} className="media-thumb-img" />
+            <img src={artUrl} alt={displayName} className="media-thumb-img" onError={() => markImageBroken(artUrl)} />
           ) : (
             <div className="thumb-placeholder">
-              {item.kind === "video" ? <Film size={28} /> : <Music size={28} />}
+              {item.kind === "video" ? <Film size={28} /> : item.kind === "audio" ? <Music size={28} /> : <FileText size={28} />}
             </div>
           )}
           {item.kind === "video" && renderVideoPreviewOverlay(item)}
@@ -9422,13 +9553,7 @@ export default function App() {
               <input
                 ref={topSearchInputRef}
                 type="text"
-                placeholder={
-                  navDestination === "home"
-                    ? "Search video & music..."
-                    : mode === "music"
-                      ? "Search music..."
-                      : "Search videos..."
-                }
+                placeholder="Search videos, music, tags & file details..."
                 value={search}
                 onFocus={() => setTopSearchOpen(true)}
                 onChange={(e) => {
@@ -9436,7 +9561,6 @@ export default function App() {
                   setTopSearchOpen(true);
                 }}
                 onKeyDown={(e) => {
-                  const cats: SearchCategoryFilter[] = ["all", "action", "video", "audio", "folder", "playlist"];
                   if (e.key === "Escape") {
                     e.preventDefault();
                     if (search) {
@@ -9463,13 +9587,6 @@ export default function App() {
                     }
                     return;
                   }
-                  if (e.key === "Tab") {
-                    e.preventDefault();
-                    const curIdx = cats.indexOf(searchCategoryFilter);
-                    const nextIdx = (curIdx + (e.shiftKey ? -1 : 1) + cats.length) % cats.length;
-                    setSearchCategoryFilter(cats[nextIdx]);
-                    return;
-                  }
                   if (e.key === "Enter") {
                     const picked = unifiedSearchResults[topSearchActiveIdx];
                     if (!picked) return;
@@ -9478,7 +9595,6 @@ export default function App() {
                       picked.onQueue();
                     } else {
                       setSearch("");
-                      setSearchTagFilter(null);
                       setTopSearchOpen(false);
                       topSearchInputRef.current?.blur();
                       picked.onTrigger();
@@ -9486,41 +9602,23 @@ export default function App() {
                   }
                 }}
               />
-              {search || topSearchOpen ? (
+              {search ? (
                 <button
                   type="button"
                   className="search-clear"
                   onClick={() => {
-                    if (search) {
-                      setSearch("");
-                      topSearchInputRef.current?.focus();
-                    } else {
-                      setSearchTagFilter(null);
-                      setTopSearchOpen(false);
-                    }
+                    setSearch("");
+                    topSearchInputRef.current?.focus();
                   }}
-                  title={search ? "Clear search" : "Close search dropdown"}
+                  title="Clear search"
                 >
                   <X size={14} />
                 </button>
               ) : (
                 <kbd className="search-kbd-badge">Ctrl+K</kbd>
               )}
-              {(topSearchOpen || search.trim().length > 0) && (
+              {topSearchOpen && search.trim().length > 0 && (
                 <div className="search-popup unified-search-popup">
-                  <div className="search-popup-tags">
-                    <button className={`filter-chip ${searchCategoryFilter === "all" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("all")}>All ({unifiedSearchTotal})</button>
-                    <button className={`filter-chip ${searchCategoryFilter === "action" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("action")}><Sliders size={11} /> Actions</button>
-                    <button className={`filter-chip ${searchCategoryFilter === "video" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("video")}><Film size={11} /> Videos</button>
-                    <button className={`filter-chip ${searchCategoryFilter === "audio" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("audio")}><Music size={11} /> Music</button>
-                    <button className={`filter-chip ${searchCategoryFilter === "folder" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("folder")}><Folder size={11} /> Folders</button>
-                    <button className={`filter-chip ${searchCategoryFilter === "playlist" ? "active" : ""}`} onClick={() => setSearchCategoryFilter("playlist")}><ListMusic size={11} /> Playlists</button>
-                    <span className="search-chip-sep" />
-                    <button className={`filter-chip ${searchTagFilter === null ? "active" : ""}`} onClick={() => setSearchTagFilter(null)}>All Tags</button>
-                    {customTags.map((t) => (
-                      <button key={t} className={`filter-chip ${searchTagFilter === t ? "active" : ""}`} onClick={() => setSearchTagFilter(searchTagFilter === t ? null : t)}><Tag size={11} /> {t}</button>
-                    ))}
-                  </div>
                   <div className="search-popup-list" ref={topSearchListRef}>
                     {unifiedSearchResults.length === 0 ? (
                       <div className="search-no-results">No matching results for &ldquo;{search}&rdquo;</div>
@@ -9534,13 +9632,31 @@ export default function App() {
                           onMouseEnter={() => setTopSearchActiveIdx(idx)}
                           onClick={() => {
                             setSearch("");
-                            setSearchTagFilter(null);
                             setTopSearchOpen(false);
                             item.onTrigger();
                           }}
                         >
                           <div className={`search-result-badge ${item.kind}`}>
-                            {item.kind === "video" ? <Film size={14} /> : item.kind === "song" ? <Music size={14} /> : item.kind === "folder" ? <Folder size={14} /> : item.kind === "playlist" ? <ListMusic size={14} /> : <Sliders size={14} />}
+                            {item.artworkUrl ? (
+                              <img
+                                src={item.artworkUrl}
+                                alt=""
+                                className="search-result-thumb-img"
+                                onError={() => markImageBroken(item.artworkUrl)}
+                              />
+                            ) : item.kind === "video" ? (
+                              <Film size={14} />
+                            ) : item.kind === "song" ? (
+                              <Music size={14} />
+                            ) : item.kind === "folder" ? (
+                              <Folder size={14} />
+                            ) : item.kind === "playlist" ? (
+                              <ListMusic size={14} />
+                            ) : item.kind === "file" ? (
+                              <FileText size={14} />
+                            ) : (
+                              <Sliders size={14} />
+                            )}
                           </div>
                           <div className="search-result-info">
                             <div className="search-result-name">{item.title}</div>
@@ -9568,10 +9684,10 @@ export default function App() {
                     })}
                   </div>
                   <div className="cmd-palette-footer">
+                    <span>{unifiedSearchTotal} match{unifiedSearchTotal === 1 ? "" : "es"}</span>
                     <span>↑↓ Navigate</span>
-                    <span>Enter Trigger / Play</span>
-                    <span>Shift+Enter Add to Queue</span>
-                    <span>Tab Category</span>
+                    <span>Enter Open / Play</span>
+                    <span>Shift+Enter Queue</span>
                     <span>Esc Close</span>
                   </div>
                 </div>
@@ -10626,7 +10742,7 @@ export default function App() {
                     </div>
                   ) : navDestination === "home" ? (
                     <HomeDashboard
-                      allFiles={files}
+                      allFiles={playableFiles}
                       recentWatch={recentWatch}
                       recentMusic={recentMusic}
                       playlists={playlists}
@@ -10642,7 +10758,7 @@ export default function App() {
                       activePlayingPath={activeBarItem?.path || null}
                       isCurrentlyPlaying={activeBarIsVideo ? videoIsPlaying : isPlaying}
                       isBrowserPreview={IS_BROWSER_PREVIEW}
-                      searchQuery={cmdSearchQuery || search}
+                      searchQuery={cmdSearchQuery}
                       getCoverSrc={getCoverSrc}
                       toPlayableSrc={toPlayableSrc}
                       formatTime={formatTime}
@@ -10775,7 +10891,7 @@ export default function App() {
                     />
                   ) : navDestination === "folders" ? (
                     (() => {
-                      const fq = (cmdSearchQuery || search || videoSearchQuery).trim().toLowerCase();
+                      const fq = (cmdSearchQuery || videoSearchQuery).trim().toLowerCase();
                       const visibleDiskFolders = sidebarFolderEntries.filter((fld) =>
                         !fq || `${fld.name} ${fld.path}`.toLowerCase().includes(fq)
                       );
@@ -11135,7 +11251,7 @@ export default function App() {
                               <h2>No Playback History Yet</h2>
                               <p>Videos and songs you play will appear here in chronological order.</p>
                             </>
-                          ) : (cmdSearchQuery || search || categoryFilter !== "all") ? (
+                          ) : (cmdSearchQuery || categoryFilter !== "all") ? (
                             <>
                               <Search size={44} className="empty-icon" />
                               <h2>No Matching Media</h2>
@@ -11147,7 +11263,6 @@ export default function App() {
                                   onClick={() => {
                                     setCategoryFilter("all");
                                     setCmdSearchQuery("");
-                                    setSearch("");
                                   }}
                                 >
                                   Reset Filters
@@ -12186,7 +12301,19 @@ export default function App() {
                 <div className="settings-group">
                   <div className="settings-section-title-row">
                     <span className="settings-section-title">Added PC Folders ({folders.length})</span>
-                    <button className="small-btn" onClick={handleAddFolder}><FolderPlus size={14} /> Add Folder</button>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="small-btn"
+                        disabled={Boolean(pcScanModal?.scanning)}
+                        onClick={() => void runPcAutoScan("manual")}
+                        title="Scan your PC drives for media folders and choose which folders to add or keep"
+                      >
+                        <RefreshCw size={14} className={pcScanModal?.scanning ? "spin-icon" : ""} />
+                        {pcScanModal?.scanning ? "Scanning PC..." : "Auto Scan PC"}
+                      </button>
+                      <button className="small-btn" onClick={handleAddFolder}><FolderPlus size={14} /> Add Folder</button>
+                    </div>
                   </div>
                   {folders.length === 0 ? (
                     <div className="folder-empty-card"><span>No PC folders added yet.</span></div>
@@ -12420,6 +12547,13 @@ export default function App() {
                   <div className="setting-row">
                     <div><div className="setting-label">Close to System Tray</div><div className="setting-desc">Keep VMP running in the tray when clicking the window close button</div></div>
                     <CapsuleToggle variant="universal" checked={settings.closeToTray} onChange={() => updateSetting("closeToTray", !settings.closeToTray)} />
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <div className="setting-label">Hide Non-Playable Files</div>
+                      <div className="setting-desc">Hide documents, subtitles, lyrics, images, and non-media files in folder views (turn off to show all files in added folders)</div>
+                    </div>
+                    <CapsuleToggle variant="universal" checked={settings.hideNonPlayableFiles} onChange={() => updateSetting("hideNonPlayableFiles", !settings.hideNonPlayableFiles)} />
                   </div>
                   <div className="setting-row">
                     <div>
@@ -14987,115 +15121,383 @@ export default function App() {
             </div>
           )}
 
-          {updateDialogOpen && availableUpdate && (
-            <div className="modal-backdrop" onClick={() => { if (!updateInstalling) setUpdateDialogOpen(false); }}>
-              <div className="modal-dialog update-modal" onClick={(e) => e.stopPropagation()}>
+          {pcScanModal && pcScanModal.open && (
+            <div className="modal-backdrop" onClick={() => { if (!pcScanModal.scanning) setPcScanModal(null); }}>
+              <div className="modal-dialog pc-scan-modal" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
                   <div className="modal-title">
-                    <Download size={18} />
-                    <h3>Software Update Available</h3>
+                    <FolderOpen size={18} />
+                    <h3>
+                      {pcScanModal.source === "first_install"
+                        ? "First-Run Media Scan — Choose Folders to Keep"
+                        : "PC Media Auto Scan — Select Folders"}
+                    </h3>
                   </div>
-                  <button type="button" className="modal-close" disabled={updateInstalling} onClick={() => setUpdateDialogOpen(false)}>
+                  <button
+                    type="button"
+                    className="modal-close"
+                    disabled={pcScanModal.scanning}
+                    onClick={() => setPcScanModal(null)}
+                  >
                     <X size={16} />
                   </button>
                 </div>
-                <div className="update-modal-body">
-                  <div className="update-modal-hero">
-                    <img src="/VMP_LOGO.png" alt="VMP Logo" className="update-modal-logo" />
-                    <div>
-                      <div className="update-modal-ver-title">
-                        {(availableUpdate.version || "").trim() === (availableUpdate.currentVersion || appVersion).trim()
-                          ? `VMP v${availableUpdate.version} Hotfix Update Ready`
-                          : `VMP v${availableUpdate.version} is ready`}
-                      </div>
-                      <div className="update-modal-ver-sub">
-                        Current installed version: v{availableUpdate.currentVersion || appVersion}{appBuildId ? ` (${appBuildId})` : ""}
+
+                <div className="pc-scan-modal-body">
+                  {pcScanModal.scanning ? (
+                    <div className="pc-scan-loading">
+                      <RefreshCw size={28} className="spin-icon" />
+                      <div>
+                        <strong>Scanning your PC for video and music folders...</strong>
+                        <p>New media inside folders you already added will be synced automatically.</p>
                       </div>
                     </div>
-                  </div>
-                  {availableUpdate.body && <div className="update-toast-notes">{availableUpdate.body}</div>}
-                  {updateInstalling && updateProgressPct !== null && (
-                    <div className="update-progress-wrap">
-                      <div className="update-progress-bar">
-                        <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
-                      </div>
-                      <div className="update-progress-meta">
-                        <span>Downloading &amp; installing...</span>
+                  ) : (
+                    <>
+                      <div className="pc-scan-summary-bar">
                         <span>
-                          {updateProgressPct}%
-                          {updateBytes.total > 0 ? ` (${(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(updateBytes.total / (1024 * 1024)).toFixed(1)} MB)` : ""}
+                          Found <strong>{pcScanModal.scannedFolders.length}</strong> folder{pcScanModal.scannedFolders.length === 1 ? "" : "s"}
+                          {pcScanModal.autoAddedFilesCount > 0
+                            ? ` • Auto-synced ${pcScanModal.autoAddedFilesCount} file${pcScanModal.autoAddedFilesCount === 1 ? "" : "s"} in already-added folders`
+                            : ""}
                         </span>
+                        <div className="pc-scan-quick-btns">
+                          <button
+                            type="button"
+                            className="small-btn"
+                            onClick={() =>
+                              setPcScanModal((prev) =>
+                                prev ? { ...prev, selectedPaths: prev.scannedFolders.map((f) => f.path) } : null
+                              )
+                            }
+                          >
+                            Select All
+                          </button>
+                          <button
+                            type="button"
+                            className="small-btn"
+                            onClick={() =>
+                              setPcScanModal((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      selectedPaths: prev.scannedFolders
+                                        .filter((f) => f.alreadyAdded)
+                                        .map((f) => f.path),
+                                    }
+                                  : null
+                              )
+                            }
+                          >
+                            Keep Existing Only
+                          </button>
+                          <button
+                            type="button"
+                            className="small-btn"
+                            onClick={() =>
+                              setPcScanModal((prev) => (prev ? { ...prev, selectedPaths: [] } : null))
+                            }
+                          >
+                            Clear All
+                          </button>
+                        </div>
                       </div>
-                    </div>
+
+                      <input
+                        type="text"
+                        className="tool-input"
+                        placeholder="Filter scanned folders by name or path..."
+                        value={pcScanModal.query}
+                        onChange={(e) =>
+                          setPcScanModal((prev) => (prev ? { ...prev, query: e.target.value } : null))
+                        }
+                      />
+
+                      <div className="pc-scan-folder-list">
+                        {(() => {
+                          const q = pcScanModal.query.trim().toLowerCase();
+                          const list = pcScanModal.scannedFolders.filter(
+                            (f) => !q || `${f.name} ${f.path}`.toLowerCase().includes(q)
+                          );
+                          if (list.length === 0) {
+                            return <div className="pc-scan-empty">No matching media folders found.</div>;
+                          }
+                          return list.map((fld) => {
+                            const checked = pcScanModal.selectedPaths.includes(fld.path);
+                            return (
+                              <button
+                                key={fld.path}
+                                type="button"
+                                className={`pc-scan-folder-row ${checked ? "selected" : ""}`}
+                                onClick={() =>
+                                  setPcScanModal((prev) => {
+                                    if (!prev) return null;
+                                    const has = prev.selectedPaths.includes(fld.path);
+                                    return {
+                                      ...prev,
+                                      selectedPaths: has
+                                        ? prev.selectedPaths.filter((p) => p !== fld.path)
+                                        : [...prev.selectedPaths, fld.path],
+                                    };
+                                  })
+                                }
+                              >
+                                <span className="pc-scan-chk">{checked && <Check size={12} />}</span>
+                                <Folder size={16} className="pc-scan-fld-ico" />
+                                <div className="pc-scan-fld-meta">
+                                  <div className="pc-scan-fld-name-row">
+                                    <strong>{fld.name}</strong>
+                                    {fld.alreadyAdded && (
+                                      <span className="pc-scan-added-badge">Already Added • Auto-Synced</span>
+                                    )}
+                                  </div>
+                                  <span className="pc-scan-fld-path">{fld.path}</span>
+                                </div>
+                                <div className="pc-scan-fld-counts">
+                                  {fld.videoCount > 0 && <span>{fld.videoCount} video{fld.videoCount === 1 ? "" : "s"}</span>}
+                                  {fld.audioCount > 0 && <span>{fld.audioCount} audio</span>}
+                                </div>
+                              </button>
+                            );
+                          });
+                        })()}
+                      </div>
+                    </>
                   )}
-                  {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
                 </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="modal-btn cancel"
-                    disabled={updateInstalling}
-                    onClick={() => {
-                      setUpdateDialogOpen(false);
-                      setUpdateBannerDismissed(true);
-                    }}
-                  >
-                    Later
-                  </button>
-                  <button type="button" className="modal-btn confirm" disabled={updateInstalling} onClick={handleInstallUpdate}>
-                    <Upload size={14} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : "Update & Restart"}
-                  </button>
-                </div>
+
+                {!pcScanModal.scanning && (
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      className="modal-btn cancel"
+                      onClick={() => setPcScanModal(null)}
+                    >
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      className="modal-btn confirm"
+                      onClick={() => {
+                        const chosen = new Set(pcScanModal.selectedPaths.map((p) => normalizeFsPath(p).toLowerCase()));
+                        const scannedNorms = new Set(
+                          pcScanModal.scannedFolders.map((f) => normalizeFsPath(f.path).toLowerCase())
+                        );
+                        setFolders((prev) => {
+                          // Keep manually added folders that were outside scan roots unless user explicitly unchecked an already-added scanned folder
+                          const kept = prev.filter((p) => {
+                            const norm = normalizeFsPath(p).toLowerCase();
+                            return !scannedNorms.has(norm) || chosen.has(norm);
+                          });
+                          const keptNorms = new Set(kept.map((p) => normalizeFsPath(p).toLowerCase()));
+                          const added = pcScanModal.scannedFolders
+                            .filter((f) => chosen.has(normalizeFsPath(f.path).toLowerCase()) && !keptNorms.has(normalizeFsPath(f.path).toLowerCase()))
+                            .map((f) => f.path);
+                          return [...kept, ...added].sort((a, b) => {
+                            const aName = a.split(/[\\/]/).filter(Boolean).pop() || a;
+                            const bName = b.split(/[\\/]/).filter(Boolean).pop() || b;
+                            return aName.localeCompare(bName) || a.localeCompare(b);
+                          });
+                        });
+                        const count = pcScanModal.selectedPaths.length;
+                        setPcScanModal(null);
+                        showQueueToast("Folders Updated", `Keeping ${count} selected folder${count === 1 ? "" : "s"} in your library.`);
+                      }}
+                    >
+                      <Check size={14} /> Apply Selected Folders ({pcScanModal.selectedPaths.length})
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {availableUpdate && !updateBannerDismissed && !updateDialogOpen && (
-            <div className="update-toast-card">
-              <div className="update-toast-head">
-                <div className="update-toast-title-wrap">
-                  <Download size={16} />
-                  <div>
-                    <div className="update-toast-title">
-                      {(availableUpdate.version || "").trim() === (availableUpdate.currentVersion || appVersion).trim()
-                        ? `Hotfix Available: v${availableUpdate.version}`
-                        : `Update Available: v${availableUpdate.version}`}
+          {updateDialogOpen && availableUpdate && (() => {
+            const isSilentPatch = (availableUpdate.version || "").trim() === (availableUpdate.currentVersion || appVersion).trim();
+            const remoteBuildMatch = (availableUpdate.body || "").match(/\[build:([a-z0-9_-]+)\]/i);
+            const remoteBuild = remoteBuildMatch?.[1] || "";
+            return (
+              <div className="modal-backdrop" onClick={() => { if (!updateInstalling) setUpdateDialogOpen(false); }}>
+                <div className={`modal-dialog update-modal ${isSilentPatch ? "silent-patch" : ""}`} onClick={(e) => e.stopPropagation()}>
+                  <div className="modal-header">
+                    <div className="modal-title">
+                      {isSilentPatch ? <Zap size={18} /> : <Download size={18} />}
+                      <h3>{isSilentPatch ? "Silent Hotfix Installer" : "Software Update Available"}</h3>
                     </div>
-                    <div className="update-toast-ver">Installed: v{availableUpdate.currentVersion || appVersion}</div>
+                    <button type="button" className="modal-close" disabled={updateInstalling} onClick={() => setUpdateDialogOpen(false)}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <div className="update-modal-body">
+                    <div className="update-modal-hero">
+                      <img src="/VMP_LOGO.png" alt="VMP Logo" className="update-modal-logo" />
+                      <div>
+                        <div className="update-modal-ver-title">
+                          {isSilentPatch
+                            ? `Silent Patch for v${availableUpdate.version}`
+                            : `VMP v${availableUpdate.version} is ready`}
+                        </div>
+                        <div className="update-modal-ver-sub">
+                          Installed: v{availableUpdate.currentVersion || appVersion}
+                          {appBuildId ? ` (${appBuildId})` : ""}
+                          {isSilentPatch && remoteBuild ? ` → Build ${remoteBuild}` : ""}
+                        </div>
+                      </div>
+                      {isSilentPatch && <span className="silent-badge-pill"><ShieldCheck size={12} /> Silent Mode</span>}
+                    </div>
+                    {isSilentPatch && (
+                      <div className="silent-stepper">
+                        <span className={!updateInstalling ? "active" : "done"}>1. Ready</span>
+                        <span className={updateInstalling && (updateProgressPct ?? 0) < 100 ? "active" : updateProgressPct === 100 ? "done" : ""}>2. Stream Patch</span>
+                        <span className={updateProgressPct === 100 ? "active" : ""}>3. Apply Quietly</span>
+                      </div>
+                    )}
+                    {availableUpdate.body && <div className="update-toast-notes">{availableUpdate.body}</div>}
+                    {updateInstalling && updateProgressPct !== null && (
+                      <div className="update-progress-wrap">
+                        <div className={`update-progress-bar ${isSilentPatch ? "silent" : ""}`}>
+                          <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                        </div>
+                        <div className="update-progress-meta">
+                          <span>{isSilentPatch ? "Applying silent background patch..." : "Downloading & installing..."}</span>
+                          <span>
+                            {updateProgressPct}%
+                            {updateBytes.total > 0 ? ` (${(updateBytes.downloaded / (1024 * 1024)).toFixed(1)} MB / ${(updateBytes.total / (1024 * 1024)).toFixed(1)} MB)` : ""}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    {updateErrorMessage && <div className="updates-error-pill">{updateErrorMessage}</div>}
+                  </div>
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      className="modal-btn cancel"
+                      disabled={updateInstalling}
+                      onClick={() => {
+                        setUpdateDialogOpen(false);
+                        setUpdateBannerDismissed(true);
+                      }}
+                    >
+                      Later
+                    </button>
+                    <button type="button" className="modal-btn confirm" disabled={updateInstalling} onClick={handleInstallUpdate}>
+                      {isSilentPatch ? <Zap size={14} /> : <Upload size={14} />}
+                      {updateInstalling
+                        ? `Installing (${updateProgressPct ?? 0}%)`
+                        : isSilentPatch
+                          ? "Install Quietly & Restart"
+                          : "Update & Restart"}
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="save-toast-close-btn"
-                  disabled={updateInstalling}
-                  title="Dismiss"
-                  onClick={() => setUpdateBannerDismissed(true)}
-                >
-                  <X size={14} />
-                </button>
               </div>
-              {availableUpdate.body && <div className="update-toast-notes">{availableUpdate.body}</div>}
-              {updateInstalling && updateProgressPct !== null && (
-                <div className="update-progress-wrap">
-                  <div className="update-progress-bar">
-                    <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+            );
+          })()}
+
+          {availableUpdate && !updateBannerDismissed && !updateDialogOpen && (() => {
+            const isSilentPatch = (availableUpdate.version || "").trim() === (availableUpdate.currentVersion || appVersion).trim();
+            const remoteBuildMatch = (availableUpdate.body || "").match(/\[build:([a-z0-9_-]+)\]/i);
+            const remoteBuild = remoteBuildMatch?.[1] || "";
+
+            if (isSilentPatch) {
+              const stageLabel = !updateInstalling
+                ? "Background hotfix staged"
+                : (updateProgressPct ?? 0) >= 100
+                  ? "Applying patch & restarting..."
+                  : `Installing quietly (${updateProgressPct ?? 0}%)`;
+              return (
+                <div className="silent-installer-card" role="status" aria-live="polite">
+                  <div className="silent-installer-top">
+                    <div className="silent-installer-badge">
+                      <Zap size={13} />
+                      <span>SILENT HOTFIX</span>
+                    </div>
+                    <span className="silent-installer-ver">
+                      v{availableUpdate.version}{remoteBuild ? ` • ${remoteBuild}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      className="save-toast-close-btn"
+                      disabled={updateInstalling}
+                      title="Hide"
+                      onClick={() => setUpdateBannerDismissed(true)}
+                    >
+                      <X size={13} />
+                    </button>
                   </div>
-                  <div className="update-progress-meta">
-                    <span>Installing update...</span>
-                    <span>{updateProgressPct}%</span>
+                  <div className="silent-installer-status">{stageLabel}</div>
+                  <div className="silent-stepper compact">
+                    <span className={!updateInstalling ? "active" : "done"}>Ready</span>
+                    <span className={updateInstalling && (updateProgressPct ?? 0) < 100 ? "active" : updateProgressPct === 100 ? "done" : ""}>Download</span>
+                    <span className={updateProgressPct === 100 ? "active" : ""}>Quiet Apply</span>
+                  </div>
+                  {updateInstalling && updateProgressPct !== null && (
+                    <div className="update-progress-wrap">
+                      <div className="update-progress-bar silent">
+                        <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                      </div>
+                      <div className="update-progress-meta">
+                        <span>Silent installer active</span>
+                        <span>{updateProgressPct}%</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="silent-installer-actions">
+                    <button type="button" className="modal-btn confirm compact" disabled={updateInstalling} onClick={handleInstallUpdate}>
+                      <Zap size={13} /> {updateInstalling ? `Installing (${updateProgressPct ?? 0}%)` : "Apply Quietly"}
+                    </button>
+                    <button type="button" className="modal-btn cancel compact" disabled={updateInstalling} onClick={() => setUpdateDialogOpen(true)}>
+                      Patch Info
+                    </button>
                   </div>
                 </div>
-              )}
-              <div className="update-toast-actions">
-                <button type="button" className="small-btn primary" disabled={updateInstalling} onClick={handleInstallUpdate}>
-                  <Upload size={13} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : "Update & Restart"}
-                </button>
-                <button type="button" className="small-btn" disabled={updateInstalling} onClick={() => setUpdateDialogOpen(true)}>
-                  Details
-                </button>
+              );
+            }
+
+            return (
+              <div className="update-toast-card">
+                <div className="update-toast-head">
+                  <div className="update-toast-title-wrap">
+                    <Download size={16} />
+                    <div>
+                      <div className="update-toast-title">Update Available: v{availableUpdate.version}</div>
+                      <div className="update-toast-ver">Installed: v{availableUpdate.currentVersion || appVersion}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="save-toast-close-btn"
+                    disabled={updateInstalling}
+                    title="Dismiss"
+                    onClick={() => setUpdateBannerDismissed(true)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                {availableUpdate.body && <div className="update-toast-notes">{availableUpdate.body}</div>}
+                {updateInstalling && updateProgressPct !== null && (
+                  <div className="update-progress-wrap">
+                    <div className="update-progress-bar">
+                      <div className="update-progress-fill" style={{ width: `${updateProgressPct}%` }} />
+                    </div>
+                    <div className="update-progress-meta">
+                      <span>Installing update...</span>
+                      <span>{updateProgressPct}%</span>
+                    </div>
+                  </div>
+                )}
+                <div className="update-toast-actions">
+                  <button type="button" className="modal-btn confirm compact" disabled={updateInstalling} onClick={handleInstallUpdate}>
+                    <Upload size={13} /> {updateInstalling ? `Updating (${updateProgressPct ?? 0}%)` : "Update & Restart"}
+                  </button>
+                  <button type="button" className="modal-btn cancel compact" disabled={updateInstalling} onClick={() => setUpdateDialogOpen(true)}>
+                    Details
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
   );
 }

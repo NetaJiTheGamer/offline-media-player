@@ -294,6 +294,57 @@ pub(crate) fn build_media_file(path: &Path) -> Option<MediaFile> {
     })
 }
 
+pub(crate) fn build_any_folder_file(path: &Path) -> Option<MediaFile> {
+    if let Some(mf) = build_media_file(path) {
+        return Some(mf);
+    }
+    if !path.is_file() {
+        return None;
+    }
+    let file_name = path.file_name()?.to_str()?;
+    let lower_name = file_name.to_lowercase();
+    if matches!(lower_name.as_str(), "desktop.ini" | "thumbs.db" | ".ds_store")
+        || lower_name.starts_with(".vmp_")
+    {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("FILE")
+        .to_uppercase();
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("File")
+        .to_string();
+    let folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("Local")
+        .to_string();
+    let meta = fs::metadata(path).ok();
+    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let size_mb = ((size_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+    let added_at = meta
+        .as_ref()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    Some(MediaFile {
+        path: path.to_string_lossy().to_string(),
+        name,
+        folder,
+        ext,
+        kind: "other".to_string(),
+        size_mb,
+        added_at,
+    })
+}
+
 #[derive(Serialize)]
 struct RenamedMediaFileResult {
     old_path: String,
@@ -361,17 +412,49 @@ fn rename_media_file_on_disk(old_path: String, new_name: String) -> Result<Renam
 }
 
 #[tauri::command]
-fn scan_folders(folders: Vec<String>) -> Vec<MediaFile> {
+fn scan_folders(folders: Vec<String>, include_non_playable: Option<bool>) -> Vec<MediaFile> {
+    let show_other = include_non_playable.unwrap_or(false);
     let mut results = Vec::new();
     for dir in folders {
         for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
-            if let Some(mf) = build_media_file(entry.path()) {
-                results.push(mf);
+            let mf = if show_other {
+                build_any_folder_file(entry.path())
+            } else {
+                build_media_file(entry.path())
+            };
+            if let Some(item) = mf {
+                results.push(item);
             }
         }
     }
     results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     results
+}
+
+#[tauri::command]
+fn open_with_default_app(path: String) -> Result<(), String> {
+    let clean = strip_win_verbatim(&path);
+    let target = Path::new(&clean);
+    if !target.exists() {
+        return Err("File does not exist on disk.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        Command::new(opener)
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {}", e))?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -538,22 +621,27 @@ fn save_lyrics_file(path: String, content: String) -> Result<String, String> {
     Ok(out.to_string_lossy().into_owned())
 }
 
+fn is_nonempty_file(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+}
+
 #[tauri::command]
 async fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let clean_path = strip_win_verbatim(&path);
         let thumbs_dir = cache_dir(&app, "thumbs");
-        let key = hash_key(&format!("{}_{:.1}", path, timestamp));
+        let key = hash_key(&format!("{}_{:.1}", clean_path, timestamp));
         let out_jpg = thumbs_dir.join(format!("{}.jpg", key));
-        if out_jpg.exists() {
-            return Ok(out_jpg.to_string_lossy().to_string());
+        if is_nonempty_file(&out_jpg) {
+            return Ok(strip_win_verbatim(&out_jpg.to_string_lossy()));
         }
 
-        let shell_key = hash_key(&format!("shell_{}", path));
+        let shell_key = hash_key(&format!("shell_{}", clean_path));
         let out_bmp = thumbs_dir.join(format!("{}.bmp", shell_key));
 
         let ffmpeg = find_binary(&app, "ffmpeg");
         let ts = format!("{:.2}", timestamp.max(0.0));
-        let out_jpg_str = out_jpg.to_string_lossy().to_string();
+        let out_jpg_str = strip_win_verbatim(&out_jpg.to_string_lossy());
 
         if let Ok(output) = run_hidden_command(
             &ffmpeg,
@@ -562,17 +650,19 @@ async fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Res
                 "-ss",
                 &ts,
                 "-i",
-                &path,
+                &clean_path,
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=360:-1",
+                "scale=360:-2",
+                "-pix_fmt",
+                "yuvj420p",
                 "-q:v",
                 "6",
                 &out_jpg_str,
             ],
         ) {
-            if output.status.success() && out_jpg.exists() {
+            if output.status.success() && is_nonempty_file(&out_jpg) {
                 return Ok(out_jpg_str);
             }
         }
@@ -585,29 +675,31 @@ async fn generate_thumbnail(app: AppHandle, path: String, timestamp: f64) -> Res
                     "-ss",
                     "0.25",
                     "-i",
-                    &path,
+                    &clean_path,
                     "-frames:v",
                     "1",
                     "-vf",
-                    "scale=360:-1",
+                    "scale=360:-2",
+                    "-pix_fmt",
+                    "yuvj420p",
                     "-q:v",
                     "6",
                     &out_jpg_str,
                 ],
             ) {
-                if output.status.success() && out_jpg.exists() {
+                if output.status.success() && is_nonempty_file(&out_jpg) {
                     return Ok(out_jpg_str);
                 }
             }
         }
 
-        if out_bmp.exists() {
-            return Ok(out_bmp.to_string_lossy().to_string());
+        if is_nonempty_file(&out_bmp) {
+            return Ok(strip_win_verbatim(&out_bmp.to_string_lossy()));
         }
 
-        windows_thumbs::extract_windows_thumbnail(Path::new(&path), &out_bmp, 360, 202)?;
-        if out_bmp.exists() {
-            Ok(out_bmp.to_string_lossy().to_string())
+        windows_thumbs::extract_windows_thumbnail(Path::new(&clean_path), &out_bmp, 360, 202)?;
+        if is_nonempty_file(&out_bmp) {
+            Ok(strip_win_verbatim(&out_bmp.to_string_lossy()))
         } else {
             Err("Thumbnail generation failed".to_string())
         }
@@ -863,117 +955,453 @@ fn read_tag_ci(tags: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-#[tauri::command]
-fn probe_audio_metadata(app: AppHandle, path: String) -> AudioMetadata {
-    let ffprobe = find_binary(&app, "ffprobe");
-    let output = match run_hidden_command(
-        &ffprobe,
-        &[
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            &path,
-        ],
-    ) {
-        Ok(out) if out.status.success() => out,
-        _ => return empty_audio_metadata(),
-    };
+fn detect_image_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "png"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if bytes.starts_with(b"BM") {
+        "bmp"
+    } else {
+        "jpg"
+    }
+}
 
-    let json = match serde_json::from_slice::<Value>(&output.stdout) {
-        Ok(v) => v,
-        Err(_) => return empty_audio_metadata(),
-    };
-
-    let format_tags = &json["format"]["tags"];
-    let stream_tags = json["streams"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|s| s["codec_type"].as_str() == Some("audio")))
-        .map(|s| &s["tags"]);
-
-    let read_audio_tag = |keys: &[&str]| -> Option<String> {
-        read_tag_ci(format_tags, keys).or_else(|| stream_tags.and_then(|st| read_tag_ci(st, keys)))
-    };
-
-    let title = read_audio_tag(&["title"]);
-    let artist = read_audio_tag(&["artist", "album_artist", "albumartist"]);
-    let album = read_audio_tag(&["album"]);
-    let album_artist = read_audio_tag(&["album_artist", "albumartist"]);
-    let genre = read_audio_tag(&["genre"]);
-    let year = read_audio_tag(&["date", "year", "tdrc", "tyer"]);
-    let track_number = read_audio_tag(&["track", "trck", "tracknumber"]);
-    let comment = read_audio_tag(&["comment", "description"]);
-    let replaygain_track_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_track_gain"]), false)
-        .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_track_gain"]), true));
-    let replaygain_album_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_album_gain"]), false)
-        .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_album_gain"]), true));
-    let replaygain_track_peak = read_audio_tag(&["replaygain_track_peak", "replaygain_album_peak"])
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 4.0);
-
-    let has_cover_stream = json["streams"]
-        .as_array()
-        .map(|streams| {
-            streams.iter().any(|s| {
-                s["disposition"]["attached_pic"].as_i64() == Some(1)
-                    || (s["codec_type"].as_str() == Some("video")
-                        && matches!(
-                            s["codec_name"].as_str(),
-                            Some("mjpeg" | "png" | "bmp" | "webp")
-                        ))
-            })
-        })
-        .unwrap_or(false);
-
-    let cover_path = if has_cover_stream {
-        let covers_dir = cache_dir(&app, "covers");
-        let out_path = covers_dir.join(format!("{}.jpg", hash_key(&path)));
-        if out_path.exists() {
-            Some(out_path.to_string_lossy().to_string())
-        } else {
-            let ffmpeg = find_binary(&app, "ffmpeg");
-            let out_str = out_path.to_string_lossy().to_string();
-            let res = run_hidden_command(
-                &ffmpeg,
-                &[
-                    "-y",
-                    "-i",
-                    &path,
-                    "-an",
-                    "-vframes",
-                    "1",
-                    "-vf",
-                    "scale=320:-1",
-                    "-q:v",
-                    "4",
-                    &out_str,
-                ],
-            );
-            match res {
-                Ok(o) if o.status.success() && out_path.exists() => Some(out_str),
-                _ => None,
-            }
+fn find_cached_cover_by_key(covers_dir: &Path, key: &str) -> Option<String> {
+    for ext in ["jpg", "png", "webp", "bmp"] {
+        let p = covers_dir.join(format!("{}.{}", key, ext));
+        if is_nonempty_file(&p) {
+            return Some(strip_win_verbatim(&p.to_string_lossy()));
         }
+    }
+    None
+}
+
+fn save_cover_bytes_to_cache(covers_dir: &Path, key: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 16 {
+        return None;
+    }
+    let ext = detect_image_ext(bytes);
+    let out = covers_dir.join(format!("{}.{}", key, ext));
+    if fs::write(&out, bytes).is_ok() && is_nonempty_file(&out) {
+        Some(strip_win_verbatim(&out.to_string_lossy()))
     } else {
         None
-    };
-
-    AudioMetadata {
-        title,
-        artist,
-        album,
-        album_artist,
-        genre,
-        year,
-        track_number,
-        comment,
-        cover_path,
-        replaygain_track_gain_db,
-        replaygain_album_gain_db,
-        replaygain_track_peak,
     }
+}
+
+fn find_sidecar_cover_image(audio_path: &Path) -> Option<String> {
+    let parent = audio_path.parent()?;
+    let stem = audio_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let img_exts = ["jpg", "jpeg", "png", "webp", "bmp"];
+    if !stem.is_empty() {
+        for ext in img_exts {
+            let cand = parent.join(format!("{}.{}", stem, ext));
+            if is_nonempty_file(&cand) {
+                return Some(strip_win_verbatim(&cand.to_string_lossy()));
+            }
+        }
+    }
+    for base in ["cover", "folder", "album", "front", "artwork", "albumart", "thumb"] {
+        for ext in img_exts {
+            let cand = parent.join(format!("{}.{}", base, ext));
+            if is_nonempty_file(&cand) {
+                return Some(strip_win_verbatim(&cand.to_string_lossy()));
+            }
+        }
+    }
+    None
+}
+
+fn decode_id3_text_payload(data: &[u8]) -> Option<String> {
+    if data.is_empty() {
+        return None;
+    }
+    let enc = data[0];
+    let rest = &data[1..];
+    let raw = match enc {
+        0 | 3 => String::from_utf8_lossy(rest).into_owned(),
+        1 | 2 => {
+            let mut slice = rest;
+            let mut le = enc == 1;
+            if slice.starts_with(&[0xFF, 0xFE]) {
+                le = true;
+                slice = &slice[2..];
+            } else if slice.starts_with(&[0xFE, 0xFF]) {
+                le = false;
+                slice = &slice[2..];
+            }
+            let units: Vec<u16> = slice
+                .chunks_exact(2)
+                .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => String::from_utf8_lossy(rest).into_owned(),
+    };
+    let clean = raw.trim_matches('\0').trim().to_string();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn skip_encoded_null_string(data: &[u8], enc: u8, start: usize) -> usize {
+    if start >= data.len() {
+        return data.len();
+    }
+    if enc == 1 || enc == 2 {
+        let mut i = start;
+        while i + 1 < data.len() {
+            if data[i] == 0 && data[i + 1] == 0 {
+                return i + 2;
+            }
+            i += 2;
+        }
+        data.len()
+    } else {
+        data[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|pos| start + pos + 1)
+            .unwrap_or(data.len())
+    }
+}
+
+fn parse_id3v2_quick(path: &Path) -> (Option<String>, Option<String>, Option<String>, Option<Vec<u8>>) {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return (None, None, None, None);
+    };
+    let mut header = [0u8; 10];
+    if f.read_exact(&mut header).is_err() || &header[0..3] != b"ID3" {
+        return (None, None, None, None);
+    }
+    let ver = header[3];
+    let flags = header[5];
+    let tag_size = (((header[6] & 0x7F) as usize) << 21)
+        | (((header[7] & 0x7F) as usize) << 14)
+        | (((header[8] & 0x7F) as usize) << 7)
+        | ((header[9] & 0x7F) as usize);
+    let read_len = tag_size.min(12 * 1024 * 1024);
+    let mut buf = vec![0u8; read_len];
+    if f.read_exact(&mut buf).is_err() {
+        return (None, None, None, None);
+    }
+
+    let mut pos = 0usize;
+    // Skip ID3v2.3/2.4 extended header if present
+    if ver >= 3 && (flags & 0x40) != 0 && pos + 4 <= buf.len() {
+        let ext_size = if ver == 4 {
+            (((buf[pos] & 0x7F) as usize) << 21)
+                | (((buf[pos + 1] & 0x7F) as usize) << 14)
+                | (((buf[pos + 2] & 0x7F) as usize) << 7)
+                | ((buf[pos + 3] & 0x7F) as usize)
+        } else {
+            u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize + 4
+        };
+        pos = pos.saturating_add(ext_size);
+    }
+
+    let mut title = None;
+    let mut artist = None;
+    let mut album = None;
+    let mut cover = None;
+
+    if ver == 2 {
+        while pos + 6 <= buf.len() {
+            let id = &buf[pos..pos + 3];
+            if id == [0, 0, 0] {
+                break;
+            }
+            let fsize = ((buf[pos + 3] as usize) << 16) | ((buf[pos + 4] as usize) << 8) | (buf[pos + 5] as usize);
+            pos += 6;
+            if fsize == 0 || pos + fsize > buf.len() {
+                break;
+            }
+            let payload = &buf[pos..pos + fsize];
+            if id == b"TT2" && title.is_none() {
+                title = decode_id3_text_payload(payload);
+            } else if id == b"TP1" && artist.is_none() {
+                artist = decode_id3_text_payload(payload);
+            } else if id == b"TAL" && album.is_none() {
+                album = decode_id3_text_payload(payload);
+            } else if id == b"PIC" && cover.is_none() && payload.len() > 6 {
+                let enc = payload[0];
+                let img_start = skip_encoded_null_string(payload, enc, 5);
+                if img_start < payload.len() {
+                    cover = Some(payload[img_start..].to_vec());
+                }
+            }
+            pos += fsize;
+        }
+    } else {
+        while pos + 10 <= buf.len() {
+            let id = &buf[pos..pos + 4];
+            if id == [0, 0, 0, 0] {
+                break;
+            }
+            let fsize = if ver == 4 {
+                (((buf[pos + 4] & 0x7F) as usize) << 21)
+                    | (((buf[pos + 5] & 0x7F) as usize) << 14)
+                    | (((buf[pos + 6] & 0x7F) as usize) << 7)
+                    | ((buf[pos + 7] & 0x7F) as usize)
+            } else {
+                u32::from_be_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]) as usize
+            };
+            pos += 10;
+            if fsize == 0 || pos + fsize > buf.len() {
+                break;
+            }
+            let payload = &buf[pos..pos + fsize];
+            if id == b"TIT2" && title.is_none() {
+                title = decode_id3_text_payload(payload);
+            } else if id == b"TPE1" && artist.is_none() {
+                artist = decode_id3_text_payload(payload);
+            } else if id == b"TALB" && album.is_none() {
+                album = decode_id3_text_payload(payload);
+            } else if id == b"APIC" && cover.is_none() && payload.len() > 4 {
+                let enc = payload[0];
+                let mime_end = payload[1..]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map(|p| 1 + p + 1)
+                    .unwrap_or(payload.len());
+                if mime_end < payload.len() {
+                    let img_start = skip_encoded_null_string(payload, enc, mime_end + 1);
+                    if img_start < payload.len() {
+                        cover = Some(payload[img_start..].to_vec());
+                    }
+                }
+            }
+            pos += fsize;
+        }
+    }
+
+    (title, artist, album, cover)
+}
+
+fn parse_flac_picture_quick(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).ok()?;
+    if &magic != b"fLaC" {
+        return None;
+    }
+    loop {
+        let mut blk = [0u8; 4];
+        f.read_exact(&mut blk).ok()?;
+        let is_last = (blk[0] & 0x80) != 0;
+        let btype = blk[0] & 0x7F;
+        let blen = ((blk[1] as usize) << 16) | ((blk[2] as usize) << 8) | (blk[3] as usize);
+        if blen > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mut data = vec![0u8; blen];
+        f.read_exact(&mut data).ok()?;
+        if btype == 6 && data.len() >= 32 {
+            let mut cur = 4usize; // skip picture type
+            let mime_len = u32::from_be_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]) as usize;
+            cur += 4 + mime_len;
+            if cur + 4 <= data.len() {
+                let desc_len = u32::from_be_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]) as usize;
+                cur += 4 + desc_len + 16; // width, height, depth, colors
+                if cur + 4 <= data.len() {
+                    let pic_len = u32::from_be_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]) as usize;
+                    cur += 4;
+                    if cur + pic_len <= data.len() && pic_len > 16 {
+                        return Some(data[cur..cur + pic_len].to_vec());
+                    }
+                }
+            }
+        }
+        if is_last {
+            break;
+        }
+    }
+    None
+}
+
+fn find_mp4_covr_bytes(buf: &[u8]) -> Option<Vec<u8>> {
+    // Locate "covr" atom -> child "data" atom -> skip 8-byte data atom version/flags/reserved
+    for i in 0..buf.len().saturating_sub(24) {
+        if &buf[i + 4..i + 8] == b"covr" {
+            let covr_size = u32::from_be_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize;
+            let covr_end = i.saturating_add(covr_size).min(buf.len());
+            let mut inner = i + 8;
+            while inner + 16 <= covr_end {
+                let child_size = u32::from_be_bytes([buf[inner], buf[inner + 1], buf[inner + 2], buf[inner + 3]]) as usize;
+                if child_size < 16 || inner + child_size > covr_end {
+                    break;
+                }
+                if &buf[inner + 4..inner + 8] == b"data" {
+                    let img_slice = &buf[inner + 16..inner + child_size];
+                    if img_slice.len() > 16 {
+                        return Some(img_slice.to_vec());
+                    }
+                }
+                inner += child_size;
+            }
+        }
+    }
+    None
+}
+
+fn extract_pure_rust_cover(clean_path: &str, covers_dir: &Path, key: &str) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let p = Path::new(clean_path);
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    let (mut t, mut a, mut al, mut bytes) = (None, None, None, None);
+    if matches!(ext.as_str(), "mp3" | "wav" | "aac") {
+        (t, a, al, bytes) = parse_id3v2_quick(p);
+    } else if ext == "flac" {
+        bytes = parse_flac_picture_quick(p);
+    } else if matches!(ext.as_str(), "m4a" | "mp4" | "m4b") {
+        if let Ok(mut file) = fs::File::open(p) {
+            use std::io::Read;
+            let mut head = vec![0u8; 4 * 1024 * 1024];
+            if let Ok(n) = file.read(&mut head) {
+                bytes = find_mp4_covr_bytes(&head[..n]);
+            }
+        }
+    }
+    let cover = bytes.and_then(|b| save_cover_bytes_to_cache(covers_dir, key, &b));
+    (t, a, al, cover)
+}
+
+fn probe_audio_metadata_sync(app: &AppHandle, path: String) -> AudioMetadata {
+    let clean_path = strip_win_verbatim(&path);
+    let covers_dir = cache_dir(app, "covers");
+    let cover_key = hash_key(&clean_path);
+    let cached_cover = find_cached_cover_by_key(&covers_dir, &cover_key);
+
+    let ffprobe = find_binary(app, "ffprobe");
+        let ffprobe_json = run_hidden_command(
+            &ffprobe,
+            &[
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                &clean_path,
+            ],
+        )
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok());
+
+        let mut meta = empty_audio_metadata();
+        let mut has_cover_stream = false;
+
+        if let Some(json) = &ffprobe_json {
+            let format_tags = &json["format"]["tags"];
+            let stream_tags = json["streams"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|s| s["codec_type"].as_str() == Some("audio")))
+                .map(|s| &s["tags"]);
+
+            let read_audio_tag = |keys: &[&str]| -> Option<String> {
+                read_tag_ci(format_tags, keys).or_else(|| stream_tags.and_then(|st| read_tag_ci(st, keys)))
+            };
+
+            meta.title = read_audio_tag(&["title"]);
+            meta.artist = read_audio_tag(&["artist", "album_artist", "albumartist"]);
+            meta.album = read_audio_tag(&["album"]);
+            meta.album_artist = read_audio_tag(&["album_artist", "albumartist"]);
+            meta.genre = read_audio_tag(&["genre"]);
+            meta.year = read_audio_tag(&["date", "year", "tdrc", "tyer"]);
+            meta.track_number = read_audio_tag(&["track", "trck", "tracknumber"]);
+            meta.comment = read_audio_tag(&["comment", "description"]);
+            meta.replaygain_track_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_track_gain"]), false)
+                .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_track_gain"]), true));
+            meta.replaygain_album_gain_db = parse_gain_db_tag(read_audio_tag(&["replaygain_album_gain"]), false)
+                .or_else(|| parse_gain_db_tag(read_audio_tag(&["r128_album_gain"]), true));
+            meta.replaygain_track_peak = read_audio_tag(&["replaygain_track_peak", "replaygain_album_peak"])
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 4.0);
+
+            has_cover_stream = json["streams"]
+                .as_array()
+                .map(|streams| {
+                    streams.iter().any(|s| {
+                        s["disposition"]["attached_pic"].as_i64() == Some(1)
+                            || (s["codec_type"].as_str() == Some("video")
+                                && matches!(
+                                    s["codec_name"].as_str(),
+                                    Some("mjpeg" | "png" | "bmp" | "webp" | "gif")
+                                ))
+                    })
+                })
+                .unwrap_or(false);
+        }
+
+        let mut cover_path = cached_cover;
+
+        if cover_path.is_none() && has_cover_stream {
+            let out_path = covers_dir.join(format!("{}.jpg", cover_key));
+            let out_str = strip_win_verbatim(&out_path.to_string_lossy());
+            let res = run_hidden_command(
+            &find_binary(app, "ffmpeg"),
+            &[
+                "-y",
+                "-i",
+                &clean_path,
+                "-map",
+                "0:v:0",
+                "-an",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale='min(320,iw)':-2",
+                "-pix_fmt",
+                "yuvj420p",
+                "-q:v",
+                "4",
+                &out_str,
+            ],
+        );
+        if matches!(res, Ok(o) if o.status.success()) && is_nonempty_file(&out_path) {
+            cover_path = Some(out_str);
+        }
+    }
+
+    // Pure-Rust ID3/FLAC/M4A fallback (works even without FFmpeg/FFprobe binaries)
+    if cover_path.is_none() || meta.title.is_none() || meta.artist.is_none() {
+        let (rt_title, rt_artist, rt_album, rt_cover) =
+            extract_pure_rust_cover(&clean_path, &covers_dir, &cover_key);
+        if meta.title.is_none() { meta.title = rt_title; }
+        if meta.artist.is_none() { meta.artist = rt_artist; }
+        if meta.album.is_none() { meta.album = rt_album; }
+        if cover_path.is_none() { cover_path = rt_cover; }
+    }
+
+    // Sidecar artwork in folder (cover.jpg, folder.jpg, <song>.jpg, etc.)
+    if cover_path.is_none() {
+        cover_path = find_sidecar_cover_image(Path::new(&clean_path));
+    }
+
+    // Windows Shell thumbnail fallback (for WMP/Explorer-tagged files)
+    if cover_path.is_none() {
+        let out_bmp = covers_dir.join(format!("{}.bmp", cover_key));
+        if is_nonempty_file(&out_bmp) {
+            cover_path = Some(strip_win_verbatim(&out_bmp.to_string_lossy()));
+        } else if windows_thumbs::extract_windows_thumbnail(Path::new(&clean_path), &out_bmp, 320, 320).is_ok()
+            && is_nonempty_file(&out_bmp)
+        {
+            cover_path = Some(strip_win_verbatim(&out_bmp.to_string_lossy()));
+        }
+    }
+
+    meta.cover_path = cover_path;
+    meta
+}
+
+#[tauri::command]
+async fn probe_audio_metadata(app: AppHandle, path: String) -> AudioMetadata {
+    tauri::async_runtime::spawn_blocking(move || probe_audio_metadata_sync(&app, path))
+        .await
+        .unwrap_or_else(|_| empty_audio_metadata())
 }
 
 #[derive(Deserialize)]
@@ -1175,7 +1603,7 @@ fn update_audio_metadata(
             }
         }
 
-        let refreshed = probe_audio_metadata(app.clone(), track_path_str.clone());
+        let refreshed = probe_audio_metadata_sync(&app, track_path_str.clone());
         updated.push(UpdatedTrackMetadataItem {
             path: track_path_str.clone(),
             metadata: refreshed,
@@ -1961,6 +2389,9 @@ pub fn run() {
                 .default_version_comparator(|current, release| {
                     let cur_t = (current.major, current.minor, current.patch);
                     let rem_t = (release.version.major, release.version.minor, release.version.patch);
+                    if cfg!(debug_assertions) && rem_t <= cur_t {
+                        return false;
+                    }
                     let local_id = option_env!("VMP_BUILD_ID").unwrap_or("local");
                     let local_epoch = option_env!("VMP_BUILD_EPOCH")
                         .and_then(|v| v.parse::<u64>().ok())
@@ -1999,6 +2430,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_folders,
+            open_with_default_app,
             inspect_dropped_paths,
             read_lyrics_for_track,
             read_text_file,

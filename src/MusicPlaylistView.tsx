@@ -34,7 +34,7 @@ export interface PlaylistTrackItem {
   name: string;
   folder: string;
   ext: string;
-  kind: "video" | "audio";
+  kind: "video" | "audio" | "other";
   size_mb: number;
   added_at?: number;
 }
@@ -1087,7 +1087,13 @@ export function MusicPlaylistView({
                     <div className="music-pl-cell title" role="cell">
                       <div className="music-pl-row-art">
                         {artSrc ? (
-                          <img src={artSrc} alt="" />
+                          <img
+                            src={artSrc}
+                            alt=""
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                          />
                         ) : (
                           <Music size={15} />
                         )}
