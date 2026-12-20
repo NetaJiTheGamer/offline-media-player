@@ -332,27 +332,29 @@ mod win {
 #[cfg(not(target_os = "windows"))]
 mod win {
     use super::*;
+
+    fn push_existing_dir(roots: &mut Vec<String>, p: std::path::PathBuf) {
+        if p.exists() && p.is_dir() {
+            let s = p.to_string_lossy().into_owned();
+            if !roots.contains(&s) {
+                roots.push(s);
+            }
+        }
+    }
+
     pub fn enumerate_removable_drives() -> Vec<RemovableDrive> {
         Vec::new()
     }
     pub fn enumerate_all_drive_roots() -> Vec<String> {
         let mut roots: Vec<String> = Vec::new();
-        let mut push_existing = |p: std::path::PathBuf| {
-            if p.exists() && p.is_dir() {
-                let s = p.to_string_lossy().into_owned();
-                if !roots.contains(&s) {
-                    roots.push(s);
-                }
-            }
-        };
 
         #[cfg(target_os = "android")]
         {
             for sub in ["Music", "Movies", "Download", "Downloads", "DCIM", "Podcasts", "Audiobooks", "Videos"] {
-                push_existing(std::path::PathBuf::from(format!("/storage/emulated/0/{}", sub)));
+                push_existing_dir(&mut roots, std::path::PathBuf::from(format!("/storage/emulated/0/{}", sub)));
             }
             if roots.is_empty() {
-                push_existing(std::path::PathBuf::from("/storage/emulated/0"));
+                push_existing_dir(&mut roots, std::path::PathBuf::from("/storage/emulated/0"));
             }
         }
 
@@ -360,7 +362,7 @@ mod win {
         {
             if let Ok(home) = std::env::var("HOME") {
                 let base = std::path::PathBuf::from(home);
-                push_existing(base.join("Documents"));
+                push_existing_dir(&mut roots, base.join("Documents"));
             }
         }
 
@@ -369,28 +371,28 @@ mod win {
             if let Ok(home) = std::env::var("HOME") {
                 let base = std::path::PathBuf::from(&home);
                 for sub in ["Videos", "Movies", "Music", "Downloads", "Pictures", "Desktop"] {
-                    push_existing(base.join(sub));
+                    push_existing_dir(&mut roots, base.join(sub));
                 }
                 if roots.is_empty() {
-                    push_existing(base);
+                    push_existing_dir(&mut roots, base);
                 }
             }
             #[cfg(target_os = "macos")]
             {
-                push_existing(std::path::PathBuf::from("/Volumes"));
+                push_existing_dir(&mut roots, std::path::PathBuf::from("/Volumes"));
             }
             #[cfg(target_os = "linux")]
             {
-                push_existing(std::path::PathBuf::from("/media"));
-                push_existing(std::path::PathBuf::from("/mnt"));
+                push_existing_dir(&mut roots, std::path::PathBuf::from("/media"));
+                push_existing_dir(&mut roots, std::path::PathBuf::from("/mnt"));
             }
         }
 
         roots
     }
-    pub fn notify_device_change(_app: &AppHandle) {}
 }
 
+#[cfg(target_os = "windows")]
 pub use win::notify_device_change;
 
 #[tauri::command]

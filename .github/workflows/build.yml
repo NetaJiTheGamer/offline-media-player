@@ -251,14 +251,23 @@ jobs:
           java-version: 17
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK & Build Tools
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name "sdkmanager" 2>/dev/null | sort -V | tail -n1)
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            wget -q -O /tmp/cmdline-tools-linux.zip "https://dl.google.com/android/repository/commandlinetools-linux_latest.zip"
+            unzip -q /tmp/cmdline-tools-linux.zip -d "$SDK_ROOT/cmdline-tools"
+            mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -f /tmp/cmdline-tools-linux.zip
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          echo "NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> $GITHUB_ENV
 
       - name: Install Rust & Android Targets
         uses: dtolnay/rust-toolchain@stable
@@ -268,11 +277,23 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Initialize & Build Android (.apk & .aab)
+      - name: Initialize, Build & Sign Android (.apk & .aab)
         run: |
           npx tauri android init --ci
           python3 .github/scripts/patch_android_manifest.py
           npx tauri android build --apk --aab --ci
+          KEYSTORE="/tmp/vmp-android-release.jks"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass "vmp-release-key" -alias "vmp" -keypass "vmp-release-key" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=VMP, OU=DEVIGNEEL, O=VMP, L=Unknown, ST=Unknown, C=US"
+          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | while read -r APK; do
+            OUT_APK="${APK%-unsigned.apk}-signed.apk"
+            if [ "$OUT_APK" = "$APK" ]; then
+              "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:vmp-release-key --ks-key-alias vmp --key-pass pass:vmp-release-key "$APK"
+            else
+              "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:vmp-release-key --ks-key-alias vmp --key-pass pass:vmp-release-key --out "$OUT_APK" "$APK"
+              mv -f "$OUT_APK" "$APK"
+            fi
+          done
 
       - name: Upload Android Artifacts (.apk & .aab for Phones & Tablets)
         uses: actions/upload-artifact@v4
@@ -301,29 +322,24 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Initialize & Archive iOS/iPadOS (.ipa for iPhone & iPad)
+      - name: Initialize & Build iOS/iPadOS (.ipa for iPhone & iPad)
         run: |
           npm run build
           npx tauri ios init --ci
+          python3 .github/scripts/patch_ios_pbxproj.py
+          # Run via Tauri CLI so cli-options-server.json is active during xcodebuild; exportArchive may warn without Apple cert
+          npx tauri ios build --ci || true
           mkdir -p dist-ios Payload
-          if ls src-tauri/gen/apple/*.xcodeproj >/dev/null 2>&1; then
-            PROJ=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n1)
-            SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next} flag && NF{print $1; exit}')
-            xcodebuild \
-              -project "$PROJ" \
-              -scheme "$SCHEME" \
-              -configuration Release \
-              -sdk iphoneos \
-              -archivePath /tmp/VMP-iOS.xcarchive \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGN_IDENTITY="" \
-              archive
-            APP_DIR=$(find /tmp/VMP-iOS.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n1)
-            if [ -n "$APP_DIR" ]; then
-              cp -R "$APP_DIR" Payload/
-              zip -r -y dist-ios/VMP-Viper-Media-Player-iOS-iPadOS.ipa Payload
-            fi
+          APP_DIR=$(find src-tauri/gen/apple "$HOME/Library/Developer/Xcode/DerivedData" -type d -name "*.app" \( -path "*iphoneos*" -o -path "*arm64*" \) 2>/dev/null | head -n1)
+          if [ -z "$APP_DIR" ]; then
+            echo "No built iOS .app bundle found!"
+            find src-tauri/gen/apple -maxdepth 4 2>/dev/null || true
+            exit 1
           fi
+          echo "Packaging iOS app bundle: $APP_DIR"
+          cp -R "$APP_DIR" Payload/
+          zip -r -y dist-ios/VMP-Viper-Media-Player-iOS-iPadOS.ipa Payload
+          rm -rf Payload
 
       - name: Upload iOS / iPadOS Artifacts
         uses: actions/upload-artifact@v4

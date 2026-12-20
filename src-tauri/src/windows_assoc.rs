@@ -1,8 +1,12 @@
 use crate::{build_media_file, MediaFile, AUDIO_EXTS, VIDEO_EXTS};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
+#[cfg(target_os = "windows")]
+use tauri::{Emitter, Manager};
 
 pub struct LaunchQueueInner {
     pub files: Vec<MediaFile>,

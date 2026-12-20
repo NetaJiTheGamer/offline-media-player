@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
 use tauri::AppHandle;
 
@@ -273,9 +274,6 @@ mod win {
     use super::*;
 
     pub fn unregister_all_on_main_thread() {}
-    pub fn handle_wm_hotkey(_app: &AppHandle, _id: i32) -> bool {
-        false
-    }
     pub fn apply_bindings(
         _app: &AppHandle,
         _enabled: bool,
@@ -293,7 +291,9 @@ mod win {
     }
 }
 
-pub use win::{handle_wm_hotkey, unregister_all_on_main_thread};
+#[cfg(target_os = "windows")]
+pub use win::handle_wm_hotkey;
+pub use win::unregister_all_on_main_thread;
 
 #[tauri::command]
 pub fn set_global_hotkeys(

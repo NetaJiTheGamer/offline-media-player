@@ -306,6 +306,7 @@ mod imp {
         out
     }
 
+    #[cfg(test)]
     pub(crate) fn encode_bmp_bytes(width: i32, height: i32, bgra_pixels: &[u8]) -> Vec<u8> {
         let data_size = bgra_pixels.len() as u32;
         let file_size = 54u32.saturating_add(data_size);

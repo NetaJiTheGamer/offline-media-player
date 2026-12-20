@@ -1,7 +1,12 @@
-use crate::{scan_folders, MediaFile, AUDIO_EXTS, VIDEO_EXTS};
+#[cfg(target_os = "windows")]
+use crate::scan_folders;
+use crate::{MediaFile, AUDIO_EXTS, VIDEO_EXTS};
 use serde::Serialize;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+#[cfg(target_os = "windows")]
+use std::sync::Arc;
+use std::sync::Mutex;
+#[cfg(target_os = "windows")]
 use std::thread::JoinHandle;
 use tauri::{AppHandle, Manager};
 
