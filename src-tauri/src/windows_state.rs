@@ -3,7 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
+use tauri::{AppHandle, Manager, Window, WindowEvent};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 fn default_true() -> bool {
     true
@@ -93,6 +95,13 @@ pub(crate) fn is_rect_visible_on_screen(
     })
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn restore_window_state(_app: &AppHandle) {}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn handle_window_event(_window: &Window, _event: &WindowEvent) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn restore_window_state(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
@@ -140,6 +149,7 @@ pub fn restore_window_state(app: &AppHandle) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
         return;

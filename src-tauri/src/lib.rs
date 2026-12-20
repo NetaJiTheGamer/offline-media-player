@@ -446,7 +446,12 @@ fn open_with_default_app(path: String) -> Result<(), String> {
             .map_err(|e| format!("Failed to open file: {}", e))?;
         return Ok(());
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = clean;
+        Err("Default external file launch is only available on desktop platforms.".to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "ios")))]
     {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         Command::new(opener)
@@ -2369,6 +2374,24 @@ pub(crate) fn should_install_remote_update(
     false
 }
 
+#[derive(Serialize)]
+struct PlatformInfo {
+    os: String,
+    is_mobile: bool,
+    is_desktop: bool,
+}
+
+#[tauri::command]
+fn get_platform_info() -> PlatformInfo {
+    let os = std::env::consts::OS.to_string();
+    let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    PlatformInfo {
+        os,
+        is_mobile,
+        is_desktop: !is_mobile,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_files = windows_assoc::extract_launch_files_from_args();
@@ -2377,14 +2400,17 @@ pub fn run() {
         return;
     }
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .manage(windows_assoc::LaunchQueue::new(launch_files))
         .manage(windows_tray::TrayBehaviorState::default())
         .manage(windows_state::WindowStateManager::default())
         .manage(windows_watcher::FolderWatcherState::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(
+        .plugin(tauri_plugin_process::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder.plugin(
             tauri_plugin_updater::Builder::new()
                 .default_version_comparator(|current, release| {
                     let cur_t = (current.major, current.minor, current.patch);
@@ -2410,7 +2436,10 @@ pub fn run() {
                     )
                 })
                 .build(),
-        )
+        );
+    }
+
+    builder
         .on_window_event(|window, event| {
             windows_state::handle_window_event(window, event);
             windows_tray::handle_window_event(window, event);
@@ -2470,7 +2499,8 @@ pub fn run() {
             windows_drives::scan_removable_drive,
             windows_drives::scan_full_pc_media,
             windows_watcher::watch_library_folders,
-            get_build_info
+            get_build_info,
+            get_platform_info
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

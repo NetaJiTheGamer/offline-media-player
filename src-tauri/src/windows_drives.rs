@@ -336,7 +336,57 @@ mod win {
         Vec::new()
     }
     pub fn enumerate_all_drive_roots() -> Vec<String> {
-        vec!["/".to_string()]
+        let mut roots: Vec<String> = Vec::new();
+        let mut push_existing = |p: std::path::PathBuf| {
+            if p.exists() && p.is_dir() {
+                let s = p.to_string_lossy().into_owned();
+                if !roots.contains(&s) {
+                    roots.push(s);
+                }
+            }
+        };
+
+        #[cfg(target_os = "android")]
+        {
+            for sub in ["Music", "Movies", "Download", "Downloads", "DCIM", "Podcasts", "Audiobooks", "Videos"] {
+                push_existing(std::path::PathBuf::from(format!("/storage/emulated/0/{}", sub)));
+            }
+            if roots.is_empty() {
+                push_existing(std::path::PathBuf::from("/storage/emulated/0"));
+            }
+        }
+
+        #[cfg(target_os = "ios")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let base = std::path::PathBuf::from(home);
+                push_existing(base.join("Documents"));
+            }
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let base = std::path::PathBuf::from(&home);
+                for sub in ["Videos", "Movies", "Music", "Downloads", "Pictures", "Desktop"] {
+                    push_existing(base.join(sub));
+                }
+                if roots.is_empty() {
+                    push_existing(base);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                push_existing(std::path::PathBuf::from("/Volumes"));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                push_existing(std::path::PathBuf::from("/media"));
+                push_existing(std::path::PathBuf::from("/mnt"));
+            }
+        }
+
+        roots
     }
     pub fn notify_device_change(_app: &AppHandle) {}
 }

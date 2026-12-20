@@ -2087,6 +2087,31 @@ export default function IgneelVideoPlayer({
     }
   };
 
+  const lastStageTapRef = useRef<{ time: number; x: number } | null>(null);
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.changedTouches.length !== 1) return;
+    const touch = e.changedTouches[0];
+    const rect = e.currentTarget.getBoundingClientRect();
+    const now = performance.now();
+    const prev = lastStageTapRef.current;
+    if (prev && now - prev.time < 300 && Math.abs(touch.clientX - prev.x) < 90 && rect.width > 0) {
+      lastStageTapRef.current = null;
+      const ratio = (touch.clientX - rect.left) / rect.width;
+      if (ratio < 0.38) {
+        seekBy(-seekStep);
+      } else if (ratio > 0.62) {
+        seekBy(seekStep);
+      } else {
+        togglePlay();
+      }
+      wakeControls();
+    } else {
+      lastStageTapRef.current = { time: now, x: touch.clientX };
+      wakeControls();
+    }
+  };
+
   const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const abActive = abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a + 0.25;
   const currentAudioLabel = audioTracks.find((a) => a.index === selectedAudioIndex)?.title || (audioTracks[0]?.title ?? "Default");
@@ -2218,6 +2243,7 @@ export default function IgneelVideoPlayer({
                 ref={videoStageRef}
                 className={`ytp-video-stage ${zoomLevel > 1.01 ? "pannable" : ""}`}
                 onMouseDown={handleStageMouseDown}
+                onTouchEnd={handleStageTouchEnd}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();

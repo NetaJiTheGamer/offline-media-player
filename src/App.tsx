@@ -14,7 +14,7 @@ import {
   Copy, Pencil, ChevronLeft, ChevronRight, ChevronDown, Star, Tag, Plus, Clock,
   Mic2, ListPlus, ListOrdered, ListVideo, Download, List, ClipboardPaste,
   FileAudio, MinusCircle, ExternalLink, CheckCircle2, Keyboard, HardDrive, RefreshCw, History, Timer, Gauge, Wrench, Info, Pin, Globe, Coffee, Video, Link2, ArrowLeftRight, Scissors, FileText, Edit3, Save, RotateCw, LayoutGrid, FolderInput, User, Disc, PanelRight, Palette, Square, Image as ImageIcon, Check, FolderOpen,
-  Home, Minus, SquareMousePointer, ArrowDownWideNarrow, Zap, ShieldCheck,
+  Home, Minus, SquareMousePointer, ArrowDownWideNarrow, Zap, ShieldCheck, Menu,
 } from "lucide-react";
 import {
   extractDominantCoverColors,
@@ -1433,6 +1433,19 @@ export default function App() {
   const [mediaInfoModal, setMediaInfoModal] = useState<{ item: MediaFile; loading: boolean; info: MediaCodecInfo | null; error?: string } | null>(null);
   const [appVersion, setAppVersion] = useState<string>(pkg.version);
   const [appBuildId, setAppBuildId] = useState<string>("");
+  const [platformInfo, setPlatformInfo] = useState<{ os: string; is_mobile: boolean; is_desktop: boolean }>(() => {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const guessedMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    return {
+      os: /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Mac/i.test(ua) ? "macos" : /Linux/i.test(ua) ? "linux" : "windows",
+      is_mobile: guessedMobile,
+      is_desktop: !guessedMobile,
+    };
+  });
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 768 : false
+  );
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -2356,8 +2369,25 @@ export default function App() {
   }, [availableUpdate, updateInstalling]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const syncVp = () => {
+      setIsNarrowViewport(mq.matches);
+      if (!mq.matches) setMobileDrawerOpen(false);
+    };
+    syncVp();
+    mq.addEventListener?.("change", syncVp);
+    return () => mq.removeEventListener?.("change", syncVp);
+  }, []);
+
+  useEffect(() => {
     if (IS_BROWSER_PREVIEW) return;
     let alive = true;
+    invoke<{ os: string; is_mobile: boolean; is_desktop: boolean }>("get_platform_info")
+      .then((info) => {
+        if (alive && info) setPlatformInfo(info);
+      })
+      .catch(() => { });
     getVersion()
       .then((ver) => {
         if (alive && ver) setAppVersion(ver);
@@ -2371,7 +2401,9 @@ export default function App() {
       })
       .catch(() => { });
     const timer = window.setTimeout(() => {
-      if (alive) void checkForUpdates(true);
+      if (alive && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+        void checkForUpdates(true);
+      }
     }, 2500);
     return () => {
       alive = false;
@@ -9489,7 +9521,7 @@ export default function App() {
     );
 
   return (
-    <div className={`app-shell ${navDestination === "home" ? "mode-home" : `mode-${mode}`} ${compactMiniPlayer ? "compact-mini-shell" : ""} ${windowMaximized ? "window-maximized" : ""}`}>
+    <div className={`app-shell ${navDestination === "home" ? "mode-home" : `mode-${mode}`} platform-${platformInfo.os} ${platformInfo.is_mobile ? "is-mobile-device" : "is-desktop-device"} ${isNarrowViewport ? "is-narrow-viewport" : ""} ${compactMiniPlayer ? "compact-mini-shell" : ""} ${windowMaximized ? "window-maximized" : ""}`}>
       {!compactMiniPlayer && Boolean(settings.theme.bgImage) && (
         <div className="app-theme-bg-layer" aria-hidden="true" />
       )}
@@ -9506,6 +9538,17 @@ export default function App() {
       {!compactMiniPlayer && (
         <header className="topbar" data-tauri-drag-region onContextMenu={(e) => openWorkspaceContextMenu(e, "topbar")}>
           <div className="topbar-left" data-tauri-drag-region>
+            {isNarrowViewport && !showFullWatchPage && (
+              <button
+                type="button"
+                className={`mobile-drawer-toggle ${mobileDrawerOpen ? "active" : ""}`}
+                onClick={() => setMobileDrawerOpen((o) => !o)}
+                title="Open Library Menu"
+                aria-label="Open Library Menu"
+              >
+                <Menu size={18} />
+              </button>
+            )}
             <button
               type="button"
               className="titlebar-logo-btn"
@@ -9730,43 +9773,47 @@ export default function App() {
               <Settings size={17} />
               {availableUpdate && <span className="update-yellow-dot" aria-label="Update available" />}
             </button>
-            <span className="titlebar-divider" aria-hidden="true" />
-            <div className="titlebar-win-controls" role="group" aria-label="Window controls">
-              <button
-                type="button"
-                className="titlebar-win-btn"
-                onClick={handleWindowMinimize}
-                title="Minimize"
-                aria-label="Minimize"
-              >
-                <Minus size={15} />
-              </button>
-              <button
-                type="button"
-                className="titlebar-win-btn"
-                onClick={handleWindowToggleMaximize}
-                title={windowMaximized ? "Restore Down" : "Maximize"}
-                aria-label={windowMaximized ? "Restore Down" : "Maximize"}
-              >
-                {windowMaximized ? (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="8" y="2" width="14" height="14" rx="2" />
-                    <path d="M16 16v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h4" />
-                  </svg>
-                ) : (
-                  <Square size={13} />
-                )}
-              </button>
-              <button
-                type="button"
-                className="titlebar-win-btn close"
-                onClick={handleWindowClose}
-                title="Close"
-                aria-label="Close"
-              >
-                <X size={15} />
-              </button>
-            </div>
+            {!platformInfo.is_mobile && (
+              <>
+                <span className="titlebar-divider" aria-hidden="true" />
+                <div className="titlebar-win-controls" role="group" aria-label="Window controls">
+                  <button
+                    type="button"
+                    className="titlebar-win-btn"
+                    onClick={handleWindowMinimize}
+                    title="Minimize"
+                    aria-label="Minimize"
+                  >
+                    <Minus size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="titlebar-win-btn"
+                    onClick={handleWindowToggleMaximize}
+                    title={windowMaximized ? "Restore Down" : "Maximize"}
+                    aria-label={windowMaximized ? "Restore Down" : "Maximize"}
+                  >
+                    {windowMaximized ? (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="8" y="2" width="14" height="14" rx="2" />
+                        <path d="M16 16v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h4" />
+                      </svg>
+                    ) : (
+                      <Square size={13} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="titlebar-win-btn close"
+                    onClick={handleWindowClose}
+                    title="Close"
+                    aria-label="Close"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </header>
       )}
@@ -10362,7 +10409,14 @@ export default function App() {
             )}
 
             {!compactMiniPlayer && !showFullWatchPage && (
-              <div className={`workspace-shell ${queuePanelOpen || nowPlayingPanelOpen ? "with-queue" : ""}`}>
+              <div className={`workspace-shell ${queuePanelOpen || nowPlayingPanelOpen ? "with-queue" : ""} ${mobileDrawerOpen ? "mobile-drawer-open" : ""}`}>
+                {isNarrowViewport && mobileDrawerOpen && (
+                  <div
+                    className="mobile-sidebar-backdrop"
+                    onClick={() => setMobileDrawerOpen(false)}
+                    aria-hidden="true"
+                  />
+                )}
                 <SidebarNav
                   active={navDestination}
                   mode={mode}
@@ -10380,16 +10434,26 @@ export default function App() {
                     count: pl.trackPaths.length,
                     kind: pl.kind === "video" ? "video" : "music",
                   }))}
-                  collapsed={sidebarCollapsed}
+                  collapsed={isNarrowViewport ? false : sidebarCollapsed}
                   libraryOpen={sidebarLibraryOpen}
                   foldersOpen={sidebarFoldersOpen}
                   folders={sidebarFolderEntries}
-                  onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+                  onToggleCollapse={() => {
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    else setSidebarCollapsed((c) => !c);
+                  }}
                   onToggleLibrary={() => setSidebarLibraryOpen((o) => !o)}
                   onToggleFolders={() => setSidebarFoldersOpen((o) => !o)}
-                  onSelect={navigateToSection}
-                  onCreatePlaylist={openCreatePlaylistDialog}
+                  onSelect={(dest) => {
+                    navigateToSection(dest);
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                  }}
+                  onCreatePlaylist={() => {
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    openCreatePlaylistDialog();
+                  }}
                   onSelectPlaylist={(plId) => {
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
                     const picked = playlists.find((p) => p.id === plId);
                     closeUsbDrive();
                     setActiveDiskDirPath(null);
@@ -10410,8 +10474,14 @@ export default function App() {
                     const picked = playlists.find((p) => p.id === plId);
                     if (picked) handleDeleteUserPlaylist(picked);
                   }}
-                  onAddFolder={handleAddFolder}
-                  onOpenFolder={openRegisteredFolder}
+                  onAddFolder={() => {
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    handleAddFolder();
+                  }}
+                  onOpenFolder={(fld) => {
+                    if (isNarrowViewport) setMobileDrawerOpen(false);
+                    openRegisteredFolder(fld);
+                  }}
                   onRescanFolder={rescanRegisteredFolder}
                   onRefreshFolderMetadata={refreshRegisteredFolderMetadata}
                   onRemoveFolder={removeRegisteredFolder}
@@ -14192,6 +14262,63 @@ export default function App() {
           }}
           formatTime={formatTime}
         />
+      )}
+
+      {isNarrowViewport && !compactMiniPlayer && !showFullWatchPage && (
+        <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
+          <button
+            type="button"
+            className={`mobile-nav-tab ${navDestination === "home" ? "active" : ""}`}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              handleNavigateHome();
+            }}
+          >
+            <Home size={18} />
+            <span>Home</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-tab ${navDestination === "videos" ? "active video" : ""}`}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              navigateToSection("videos");
+            }}
+          >
+            <Film size={18} />
+            <span>Videos</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-tab ${navDestination === "music" ? "active music" : ""}`}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              navigateToSection("music");
+            }}
+          >
+            <Music size={18} />
+            <span>Music</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-tab ${navDestination === "folders" ? "active" : ""}`}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              navigateToSection("folders");
+            }}
+          >
+            <Folder size={18} />
+            <span>Folders</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-tab ${mobileDrawerOpen ? "active" : ""}`}
+            onClick={() => setMobileDrawerOpen((o) => !o)}
+          >
+            <Menu size={18} />
+            <span>Library</span>
+          </button>
+        </nav>
       )}
 
       {streamModalOpen && (

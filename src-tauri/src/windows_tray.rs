@@ -1,8 +1,12 @@
 use crate::windows_taskbar::{TaskbarMediaState, TaskbarPlaybackState};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent, Wry};
+use tauri::{AppHandle, Manager};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{Emitter, Window, WindowEvent, Wry};
 
 pub struct TrayBehaviorState {
     pub minimize_to_tray: AtomicBool,
@@ -20,6 +24,7 @@ impl Default for TrayBehaviorState {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub struct TrayMenuState {
     pub play_pause: MenuItem<Wry>,
     pub prev: MenuItem<Wry>,
@@ -68,6 +73,7 @@ pub(crate) fn apply_window_corner_preference(win: &tauri::WebviewWindow, rounded
 #[cfg(not(windows))]
 pub(crate) fn apply_window_corner_preference(_win: &tauri::WebviewWindow, _rounded: bool) {}
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn show_and_focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -76,6 +82,7 @@ fn show_and_focus_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let is_visible = win.is_visible().unwrap_or(true);
@@ -127,6 +134,7 @@ pub fn graceful_exit(app: &AppHandle) {
     app.exit(0);
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle_window = MenuItem::with_id(
         app,
@@ -202,6 +210,12 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn init_tray(_app: &AppHandle) -> tauri::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn sync_tray_media_state(app: &AppHandle, state: &TaskbarMediaState) {
     let Some(menu_state) = app.try_state::<TrayMenuState>() else {
         return;
@@ -219,6 +233,10 @@ pub fn sync_tray_media_state(app: &AppHandle, state: &TaskbarMediaState) {
         .set_enabled(state.has_media && state.can_next);
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn sync_tray_media_state(_app: &AppHandle, _state: &TaskbarMediaState) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
         return;
@@ -247,6 +265,9 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn handle_window_event(_window: &tauri::Window, _event: &tauri::WindowEvent) {}
+
 #[tauri::command]
 pub fn set_tray_behavior(
     state: tauri::State<'_, TrayBehaviorState>,
@@ -268,9 +289,12 @@ pub fn set_display_keep_awake(app: AppHandle, keep_awake: bool) {
 
 #[tauri::command]
 pub fn minimize_main_window(app: AppHandle) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.minimize();
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -280,18 +304,28 @@ pub fn exit_app(app: AppHandle) {
 
 #[tauri::command]
 pub fn set_always_on_top(app: AppHandle, always_on_top: bool) -> Result<(), String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window not found".to_string())?;
-    win.set_always_on_top(always_on_top)
-        .map_err(|e| e.to_string())
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let win = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not found".to_string())?;
+        return win.set_always_on_top(always_on_top).map_err(|e| e.to_string());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, always_on_top);
+        Ok(())
+    }
 }
 
 #[tauri::command]
 pub fn start_window_drag(app: AppHandle) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.start_dragging();
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -301,6 +335,13 @@ pub fn set_compact_miniplayer(
     _media_kind: String,
     always_on_top: bool,
 ) -> Result<bool, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, enabled, always_on_top);
+        return Ok(enabled);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
@@ -383,6 +424,7 @@ pub fn set_compact_miniplayer(
         let _ = win.show();
         let _ = win.set_focus();
         Ok(false)
+    }
     }
 }
 

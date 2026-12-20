@@ -583,9 +583,25 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     {
         win::open_external_target(trimmed)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        Err("External URL opening is only implemented on Windows".to_string())
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed opening URL: {}", e))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed opening URL: {}", e))?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err("Use system browser on mobile".to_string())
     }
 }
 
@@ -740,10 +756,39 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
         }
         Err("Saved file location does not exist".to_string())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if clean.is_dir() {
+            std::process::Command::new("open")
+                .arg(&clean)
+                .spawn()
+                .map_err(|e| format!("Failed opening Finder: {}", e))?;
+            return Ok(());
+        }
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed revealing in Finder: {}", e))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target_dir = if clean.is_dir() {
+            clean.as_path()
+        } else {
+            clean.parent().unwrap_or(clean.as_path())
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target_dir)
+            .spawn()
+            .map_err(|e| format!("Failed opening file manager: {}", e))?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = clean;
-        Err("Open location is only implemented on Windows".to_string())
+        Err("File manager reveal is not available on mobile".to_string())
     }
 }
 
